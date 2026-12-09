@@ -53,11 +53,4 @@ async def readiness():
 @router.get("/metrics", response_class=PlainTextResponse)
 async def metrics():
     """Prometheus 互換メトリクスエンドポイント (C-3: ADOT / CloudWatch へ収集)"""
-    return (
-        "# HELP portico_up Process availability\n"
-        "# TYPE portico_up gauge\n"
-        "portico_up 1\n"
-        "# HELP portico_ready Storage readiness status\n"
-        "# TYPE portico_ready gauge\n"
-        "portico_ready 1\n"
-    )
+    return "# HELP portico_up Process availability\n# TYPE portico_up gauge\nportico_up 1\n# HELP portico_ready Storage readiness status\n# TYPE portico_ready gauge\nportico_ready 1\n"

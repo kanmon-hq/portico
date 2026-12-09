@@ -6,6 +6,7 @@ P-7: expires_at 対応
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from typing import Any
@@ -59,10 +60,8 @@ class SQLiteServerRepository(BaseServerRepository):
 
         # 既存 DB のためのカラム追加マイグレーション
         for col, col_type in (("timeout_seconds", "REAL"), ("expires_at", "TEXT")):
-            try:
+            with contextlib.suppress(Exception):
                 await self._db.execute(f"ALTER TABLE portico_custom_servers ADD COLUMN {col} {col_type};")
-            except Exception:
-                pass
 
         await self._db.commit()
 

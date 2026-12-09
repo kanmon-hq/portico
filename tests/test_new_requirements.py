@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
+from cryptography.exceptions import InvalidTag
 from fastapi.testclient import TestClient
 
 from portico.api.deps import require_internal_api_key
@@ -23,7 +23,6 @@ from portico.services.crypto import (
     reencrypt_auth_config,
 )
 from portico.services.server_service import (
-    add_external_server,
     dispatch_tool_call,
     get_credential_expirations_for_tenant,
 )
@@ -64,7 +63,7 @@ def test_envelope_encryption_context_mismatch_fails():
 
     ciphertext = encryptor.encrypt(plaintext, context=ctx_correct)
 
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidTag):
         encryptor.decrypt(ciphertext, context=ctx_wrong)
 
 

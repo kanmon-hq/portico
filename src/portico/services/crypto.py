@@ -45,14 +45,10 @@ def validate_crypto_config() -> None:
 
     if env == "production":
         if not kms_key and (not env_key or not env_key.strip() or env_key == DEFAULT_KEY_SALT):
-            raise RuntimeError(
-                "CRITICAL SECURITY CONFIGURATION ERROR: SECRET_ENCRYPTION_KEY must be set in production environment (or configure KMS_KEY_ID)!"
-            )
+            raise RuntimeError("CRITICAL SECURITY CONFIGURATION ERROR: SECRET_ENCRYPTION_KEY must be set in production environment (or configure KMS_KEY_ID)!")
     else:
         if not kms_key and not env_key:
-            logger.warning(
-                "Neither KMS_KEY_ID nor SECRET_ENCRYPTION_KEY is set. Using default fallback key for development. Do not use in production!"
-            )
+            logger.warning("Neither KMS_KEY_ID nor SECRET_ENCRYPTION_KEY is set. Using default fallback key for development. Do not use in production!")
 
 
 def _get_key(custom_key: bytes | None = None) -> bytes:

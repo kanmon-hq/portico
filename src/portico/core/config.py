@@ -28,12 +28,8 @@ INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY")
 INTERNAL_API_KEY_PREVIOUS = os.getenv("INTERNAL_API_KEY_PREVIOUS")
 
 # ── プライベート接続許可リスト (VPC内 MCP 連携用) ──────────────────────────
-ALLOWED_PRIVATE_NETWORKS: list[str] = [
-    n.strip() for n in os.getenv("ALLOWED_PRIVATE_NETWORKS", "").split(",") if n.strip()
-]
-ALLOWED_PRIVATE_HOSTS: list[str] = [
-    h.strip().lower() for h in os.getenv("ALLOWED_PRIVATE_HOSTS", "").split(",") if h.strip()
-]
+ALLOWED_PRIVATE_NETWORKS: list[str] = [n.strip() for n in os.getenv("ALLOWED_PRIVATE_NETWORKS", "").split(",") if n.strip()]
+ALLOWED_PRIVATE_HOSTS: list[str] = [h.strip().lower() for h in os.getenv("ALLOWED_PRIVATE_HOSTS", "").split(",") if h.strip()]
 
 # ── KMS 封筒暗号化設定 (P-1) ───────────────────────────────────────────
 KMS_KEY_ID = os.getenv("KMS_KEY_ID")

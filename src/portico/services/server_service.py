@@ -179,11 +179,7 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
         )
 
     # P-1: テナント別封筒暗号化
-    encrypted_auth = (
-        encrypt_auth_config(auth_config_dict, tenant_id=tenant_id)
-        if has_auth
-        else None
-    )
+    encrypted_auth = encrypt_auth_config(auth_config_dict, tenant_id=tenant_id) if has_auth else None
 
     # 接続確認テスト (MCP JSON-RPC 2.0 tools/list によるプローブ)
     normalized_url = data.url.rstrip("/")
@@ -279,10 +275,7 @@ async def _refresh_oauth_token_if_needed(
     needs_refresh = False
     if expires_at_raw:
         try:
-            if isinstance(expires_at_raw, (int, float)):
-                exp_dt = datetime.fromtimestamp(expires_at_raw, UTC)
-            else:
-                exp_dt = datetime.fromisoformat(str(expires_at_raw).replace("Z", "+00:00"))
+            exp_dt = datetime.fromtimestamp(expires_at_raw, UTC) if isinstance(expires_at_raw, (int, float)) else datetime.fromisoformat(str(expires_at_raw).replace("Z", "+00:00"))
             # 失効の 5 分前 (300 秒) を超えていれば更新
             if (exp_dt - datetime.now(UTC)).total_seconds() < 300:
                 needs_refresh = True
@@ -388,10 +381,7 @@ async def get_credential_expirations_for_tenant(tenant_id: str) -> list[dict[str
 
         if exp_raw:
             try:
-                if isinstance(exp_raw, (int, float)):
-                    exp_dt = datetime.fromtimestamp(exp_raw, UTC)
-                else:
-                    exp_dt = datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+                exp_dt = datetime.fromtimestamp(exp_raw, UTC) if isinstance(exp_raw, (int, float)) else datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
                 diff_sec = (exp_dt - now).total_seconds()
                 days_rem = int(diff_sec // 86400)
                 is_exp = diff_sec <= 0

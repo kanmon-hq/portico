@@ -13,10 +13,13 @@ from portico.core.config import (
     DEFAULT_TENANT_ID,
     GATEWAY_SECRET_HEADER,
     INSECURE_NO_GATEWAY_AUTH,
-    INTERNAL_API_KEY as CONFIG_INTERNAL_API_KEY,
-    INTERNAL_API_KEY_PREVIOUS as CONFIG_INTERNAL_API_KEY_PREVIOUS,
     get_valid_gateway_secrets,
-    get_valid_internal_api_keys,
+)
+from portico.core.config import (
+    INTERNAL_API_KEY as CONFIG_INTERNAL_API_KEY,
+)
+from portico.core.config import (
+    INTERNAL_API_KEY_PREVIOUS as CONFIG_INTERNAL_API_KEY_PREVIOUS,
 )
 from portico.schemas.context import RequestContext
 
