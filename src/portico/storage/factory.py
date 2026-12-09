@@ -49,3 +49,14 @@ async def close_storage() -> None:
     if _storage_instance:
         await _storage_instance.close()
         _storage_instance = None
+
+
+async def ping_storage() -> bool:
+    """ストレージ疎通確認 (Readiness Probe 用)"""
+    try:
+        repo = get_server_repository()
+        _ = await repo.list_servers("__probe_ping__")
+        return True
+    except Exception as exc:
+        logger.warning("Storage ping failed: %s", exc)
+        return False

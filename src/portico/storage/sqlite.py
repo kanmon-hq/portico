@@ -1,5 +1,7 @@
 """
 SQLite ストレージリポジトリ実装 (aiosqlite)
+P-6: timeout_seconds 対応
+P-7: expires_at 対応
 """
 
 from __future__ import annotations
@@ -43,6 +45,8 @@ class SQLiteServerRepository(BaseServerRepository):
                 auth_type TEXT NOT NULL DEFAULT 'none',
                 encrypted_auth_config TEXT,
                 scopes TEXT DEFAULT '[]',
+                timeout_seconds REAL,
+                expires_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (tenant_id, id)
@@ -52,6 +56,14 @@ class SQLiteServerRepository(BaseServerRepository):
             CREATE UNIQUE INDEX IF NOT EXISTS uq_portico_custom_servers_tenant_url
             ON portico_custom_servers (tenant_id, url);
         """)
+
+        # 既存 DB のためのカラム追加マイグレーション
+        for col, col_type in (("timeout_seconds", "REAL"), ("expires_at", "TEXT")):
+            try:
+                await self._db.execute(f"ALTER TABLE portico_custom_servers ADD COLUMN {col} {col_type};")
+            except Exception:
+                pass
+
         await self._db.commit()
 
     async def init_storage(self) -> None:
@@ -66,7 +78,7 @@ class SQLiteServerRepository(BaseServerRepository):
 
     def _row_to_dict(self, row: aiosqlite.Row) -> dict[str, Any]:
         d = dict(row)
-        scopes_raw = d.get("scopes", "[]")
+        scopes_raw = d.get("scopes")
         if isinstance(scopes_raw, str):
             try:
                 d["scopes"] = json.loads(scopes_raw)
@@ -78,7 +90,7 @@ class SQLiteServerRepository(BaseServerRepository):
         conn = await self._get_conn()
         async with conn.execute(
             """
-            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, created_at, updated_at
+            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, timeout_seconds, expires_at, created_at, updated_at
             FROM portico_custom_servers
             WHERE tenant_id = ?
             ORDER BY created_at ASC;
@@ -92,7 +104,7 @@ class SQLiteServerRepository(BaseServerRepository):
         conn = await self._get_conn()
         async with conn.execute(
             """
-            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, created_at, updated_at
+            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, timeout_seconds, expires_at, created_at, updated_at
             FROM portico_custom_servers
             WHERE tenant_id = ? AND id = ?;
             """,
@@ -109,8 +121,8 @@ class SQLiteServerRepository(BaseServerRepository):
         await conn.execute(
             """
             INSERT INTO portico_custom_servers (
-                id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, timeout_seconds, expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 server_data["id"],
@@ -121,6 +133,8 @@ class SQLiteServerRepository(BaseServerRepository):
                 server_data.get("auth_type", "none"),
                 server_data.get("encrypted_auth_config"),
                 scopes_json,
+                server_data.get("timeout_seconds"),
+                server_data.get("expires_at"),
                 server_data["created_at"],
                 server_data["updated_at"],
             ),
@@ -139,20 +153,21 @@ class SQLiteServerRepository(BaseServerRepository):
             else:
                 fields.append(f"{k} = ?")
                 values.append(v)
+
         if not fields:
             return await self.get_server(tenant_id, server_id)
 
         values.extend([tenant_id, server_id])
-        query = f"UPDATE portico_custom_servers SET {', '.join(fields)} WHERE tenant_id = ? AND id = ?"
+        query = f"UPDATE portico_custom_servers SET {', '.join(fields)} WHERE tenant_id = ? AND id = ?;"
         await conn.execute(query, tuple(values))
         await conn.commit()
         return await self.get_server(tenant_id, server_id)
 
     async def delete_server(self, tenant_id: str, server_id: str) -> bool:
         conn = await self._get_conn()
-        cursor = await conn.execute(
-            "DELETE FROM portico_custom_servers WHERE tenant_id = ? AND id = ?",
+        async with conn.execute(
+            "DELETE FROM portico_custom_servers WHERE tenant_id = ? AND id = ?;",
             (tenant_id, server_id),
-        )
-        await conn.commit()
-        return cursor.rowcount > 0
+        ) as cursor:
+            await conn.commit()
+            return cursor.rowcount > 0

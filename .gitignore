@@ -67,3 +67,6 @@ Desktop.ini
 
 # CodeBoarding
 .codeboarding/
+
+# Playwright MCP
+.playwright-mcp/

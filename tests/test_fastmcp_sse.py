@@ -55,9 +55,9 @@ async def test_dynamic_list_tools_with_aggregated_tools():
         tools = await dynamic_list_tools()
         assert len(tools) == 3
         assert tools[0].name == "tool_standard"
-        assert tools[0].inputSchema["type"] == "object"
+        assert tools[0].input_schema["type"] == "object"
         assert tools[1].name == "tool_shorthand"
-        assert "count" in tools[1].inputSchema["properties"]
+        assert "count" in tools[1].input_schema["properties"]
         assert tools[2].name == "tool_empty_schema"
 
 
@@ -141,3 +141,46 @@ def test_get_current_mcp_context_tenant_conflict():
         assert exc_info.value.status_code == 403
     finally:
         request_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_fastmcp_client_protocol_handlers():
+    """FastMCP 4.x の Client 経由で tools/list および tools/call ハンドラが動作すること。"""
+    from fastmcp import Client
+
+    from portico.core.fastmcp_hub import gateway_mcp
+
+    mock_tools = [
+        {
+            "name": "client_tool",
+            "description": "Tool via FastMCP Client",
+            "params_schema": {"type": "object", "properties": {"msg": {"type": "string"}}},
+            "scopes": [],
+        }
+    ]
+
+    with (
+        patch("portico.services.server_service.get_aggregated_tools", new_callable=AsyncMock) as mock_get_tools,
+        patch("portico.services.server_service.dispatch_tool_call", new_callable=AsyncMock) as mock_dispatch,
+    ):
+        mock_get_tools.return_value = mock_tools
+        mock_dispatch.return_value = {"echo": "hello"}
+
+        async with Client(gateway_mcp) as mcp_client:
+            tools = await mcp_client.list_tools()
+            assert len(tools) == 1
+            assert tools[0].name == "client_tool"
+            assert tools[0].input_schema["type"] == "object"
+
+            result = await mcp_client.call_tool("client_tool", {"msg": "hello"})
+            assert len(result.content) == 1
+            assert '"echo": "hello"' in result.content[0].text
+
+
+def test_fastmcp_sse_http_app_routes():
+    """gateway_mcp.http_app(transport='sse') が SSE 用ルートを持つ ASGI アプリを生成すること。"""
+    from portico.core.fastmcp_hub import gateway_mcp
+
+    sse_app = gateway_mcp.http_app(transport="sse")
+    paths = [getattr(route, "path", None) for route in sse_app.routes]
+    assert "/sse" in paths

@@ -88,6 +88,7 @@ class DynamoDBServerRepository(BaseServerRepository):
         self._dynamodb = None
 
     def _item_to_server(self, item: dict[str, Any]) -> dict[str, Any]:
+        timeout_val = item.get("timeout_seconds")
         return {
             "id": item.get("id"),
             "tenant_id": item.get("tenant_id"),
@@ -97,6 +98,8 @@ class DynamoDBServerRepository(BaseServerRepository):
             "auth_type": item.get("auth_type", "none"),
             "encrypted_auth_config": item.get("encrypted_auth_config"),
             "scopes": list(item.get("scopes", [])),
+            "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
+            "expires_at": item.get("expires_at"),
             "created_at": item.get("created_at"),
             "updated_at": item.get("updated_at"),
         }
@@ -129,10 +132,14 @@ class DynamoDBServerRepository(BaseServerRepository):
         return None
 
     async def create_server(self, tenant_id: str, server_data: dict[str, Any]) -> dict[str, Any]:
+        from decimal import Decimal
+
         table = self._get_table()
         server_id = server_data["id"]
         pk = f"TENANT#{tenant_id}"
         sk = f"SERVER#{server_id}"
+
+        timeout_sec = server_data.get("timeout_seconds")
 
         item = {
             "PK": pk,
@@ -148,6 +155,10 @@ class DynamoDBServerRepository(BaseServerRepository):
             "created_at": server_data["created_at"],
             "updated_at": server_data["updated_at"],
         }
+        if timeout_sec is not None:
+            item["timeout_seconds"] = Decimal(str(timeout_sec))
+        if server_data.get("expires_at") is not None:
+            item["expires_at"] = server_data["expires_at"]
 
         await asyncio.to_thread(lambda: table.put_item(Item=item))
         return await self.get_server(tenant_id, server_id) or server_data

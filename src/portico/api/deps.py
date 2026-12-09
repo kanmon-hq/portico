@@ -13,10 +13,16 @@ from portico.core.config import (
     DEFAULT_TENANT_ID,
     GATEWAY_SECRET_HEADER,
     INSECURE_NO_GATEWAY_AUTH,
-    INTERNAL_API_KEY,
+    INTERNAL_API_KEY as CONFIG_INTERNAL_API_KEY,
+    INTERNAL_API_KEY_PREVIOUS as CONFIG_INTERNAL_API_KEY_PREVIOUS,
     get_valid_gateway_secrets,
+    get_valid_internal_api_keys,
 )
 from portico.schemas.context import RequestContext
+
+# モジュールレベル変数（monkeypatch互換）
+INTERNAL_API_KEY: str | None = CONFIG_INTERNAL_API_KEY
+INTERNAL_API_KEY_PREVIOUS: str | None = CONFIG_INTERNAL_API_KEY_PREVIOUS
 
 internal_bearer = HTTPBearer(auto_error=False)
 
@@ -52,6 +58,11 @@ def get_request_context(
     x_key_id: str | None = Header(None, alias="X-Key-ID"),
     x_key_prefix: str | None = Header(None, alias="X-Key-Prefix"),
     x_service_id: str | None = Header(None, alias="X-Service-ID"),
+    x_request_id: str | None = Header(None, alias="X-Request-ID"),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+    x_idempotency_key: str | None = Header(None, alias="X-Idempotency-Key"),
+    x_workflow_execution_id: str | None = Header(None, alias="X-Workflow-Execution-ID"),
+    x_workflow_run_id: str | None = Header(None, alias="X-Workflow-Run-ID"),
     tenant_id: str | None = Query(None),
 ) -> RequestContext:
     """
@@ -59,6 +70,7 @@ def get_request_context(
     - クライアント指定の tenant_id とプロキシ指定の X-Tenant-ID に不一致がある場合は 403 Forbidden (Fail-Fast)。
     - X-Gateway-Secret または Authorization ヘッダーによりゲートウェイ共有シークレットを検証。
     - INSECURE_NO_GATEWAY_AUTH=true 時はシークレット検証をバイパス。
+    - リクエストID、冪等キー、ワークフロー実行IDを透過的に保持。
     """
     # 1. テナントコンフリクトの検証 (Fail-Fast)
     if x_tenant_id and tenant_id and x_tenant_id.strip() != tenant_id.strip():
@@ -78,12 +90,19 @@ def get_request_context(
     resolved_tenant = (x_tenant_id or tenant_id or DEFAULT_TENANT_ID).strip()
     is_proxied = bool(x_tenant_id and x_key_id)
 
+    resolved_request_id = x_request_id.strip() if x_request_id and x_request_id.strip() else None
+    resolved_idempotency = (idempotency_key or x_idempotency_key or "").strip() or None
+    resolved_workflow_id = (x_workflow_execution_id or x_workflow_run_id or "").strip() or None
+
     return RequestContext(
         tenant_id=resolved_tenant,
         key_id=x_key_id,
         key_prefix=x_key_prefix,
         service_id=x_service_id,
         is_proxied=is_proxied,
+        request_id=resolved_request_id,
+        idempotency_key=resolved_idempotency,
+        workflow_execution_id=resolved_workflow_id,
     )
 
 
@@ -97,8 +116,19 @@ def get_tenant_id(
 def require_internal_api_key(
     credentials: HTTPAuthorizationCredentials | None = Depends(internal_bearer),
 ) -> str:
-    """内部専用エンドポイントの Bearer トークン (INTERNAL_API_KEY) を検証する。"""
-    if not INTERNAL_API_KEY:
+    """内部専用エンドポイントの Bearer トークン (INTERNAL_API_KEY, 新旧ローテーション対応) を検証する。"""
+    import portico.api.deps as _deps
+
+    curr_key = getattr(_deps, "INTERNAL_API_KEY", INTERNAL_API_KEY)
+    prev_key = getattr(_deps, "INTERNAL_API_KEY_PREVIOUS", INTERNAL_API_KEY_PREVIOUS)
+
+    valid_keys: list[str] = []
+    if curr_key and curr_key.strip():
+        valid_keys.append(curr_key.strip())
+    if prev_key and prev_key.strip():
+        valid_keys.append(prev_key.strip())
+
+    if not valid_keys:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Internal API is disabled: INTERNAL_API_KEY is not configured",
@@ -110,7 +140,7 @@ def require_internal_api_key(
             detail="Unauthorized: Missing or invalid Authorization Bearer header",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not secrets.compare_digest(credentials.credentials, INTERNAL_API_KEY):
+    if not any(secrets.compare_digest(credentials.credentials, k) for k in valid_keys):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Invalid internal API key",

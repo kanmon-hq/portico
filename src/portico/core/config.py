@@ -25,6 +25,20 @@ MAX_SERVERS_PER_TENANT = int(os.getenv("MAX_SERVERS_PER_TENANT", "50"))
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY")
+INTERNAL_API_KEY_PREVIOUS = os.getenv("INTERNAL_API_KEY_PREVIOUS")
+
+# ── プライベート接続許可リスト (VPC内 MCP 連携用) ──────────────────────────
+ALLOWED_PRIVATE_NETWORKS: list[str] = [
+    n.strip() for n in os.getenv("ALLOWED_PRIVATE_NETWORKS", "").split(",") if n.strip()
+]
+ALLOWED_PRIVATE_HOSTS: list[str] = [
+    h.strip().lower() for h in os.getenv("ALLOWED_PRIVATE_HOSTS", "").split(",") if h.strip()
+]
+
+# ── KMS 封筒暗号化設定 (P-1) ───────────────────────────────────────────
+KMS_KEY_ID = os.getenv("KMS_KEY_ID")
+KMS_ENDPOINT_URL = os.getenv("KMS_ENDPOINT_URL")
+CRYPTO_PROVIDER = os.getenv("CRYPTO_PROVIDER", "auto").lower()  # auto, kms, local
 
 
 # ── Gateway 共有シークレット認証設定 (Kura 準拠) ─────────────────────────
@@ -78,6 +92,16 @@ def get_valid_gateway_secrets() -> list[str]:
     if GATEWAY_SHARED_SECRET_PREVIOUS and GATEWAY_SHARED_SECRET_PREVIOUS.strip():
         secrets_list.append(GATEWAY_SHARED_SECRET_PREVIOUS.strip())
     return secrets_list
+
+
+def get_valid_internal_api_keys() -> list[str]:
+    """現在有効な内部 API キー一覧（新旧ローテーション対応）を返す。"""
+    keys: list[str] = []
+    if INTERNAL_API_KEY and INTERNAL_API_KEY.strip():
+        keys.append(INTERNAL_API_KEY.strip())
+    if INTERNAL_API_KEY_PREVIOUS and INTERNAL_API_KEY_PREVIOUS.strip():
+        keys.append(INTERNAL_API_KEY_PREVIOUS.strip())
+    return keys
 
 
 def validate_gateway_auth_config() -> None:
