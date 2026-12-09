@@ -9,7 +9,9 @@ import logging
 
 import mcp.types
 from fastmcp import FastMCP
-from mcp.server.lowlevel.server import request_ctx
+from fastmcp.server.dependencies import bind_request_context
+from fastmcp.server.dependencies import fastmcp_request_ctx as request_ctx
+from mcp.server.context import ServerRequestContext
 
 from portico.schemas.context import RequestContext
 
@@ -100,7 +102,6 @@ def get_current_mcp_context() -> tuple[str, list[str] | None, RequestContext]:
     return tenant_id, scopes, context
 
 
-@gateway_mcp._mcp_server.list_tools()
 async def dynamic_list_tools() -> list[mcp.types.Tool]:
     """
     接続中テナントの利用可能な全ツール（ビルトイン + 外部 MCP サーバー）を動的に集約して返却する。
@@ -139,13 +140,12 @@ async def dynamic_list_tools() -> list[mcp.types.Tool]:
             mcp.types.Tool(
                 name=t["name"],
                 description=t.get("description", ""),
-                inputSchema=schema,
+                input_schema=schema,
             )
         )
     return mcp_tools
 
 
-@gateway_mcp._mcp_server.call_tool()
 async def dynamic_call_tool(name: str, arguments: dict) -> list[mcp.types.TextContent]:
     """
     MCP プロトコル (tools/call) に基づくツール実行。
@@ -172,3 +172,34 @@ async def dynamic_call_tool(name: str, arguments: dict) -> list[mcp.types.TextCo
     except Exception as exc:
         logger.exception("dynamic_call_tool error: %s", exc)
         return [mcp.types.TextContent(type="text", text="Internal Server Error")]
+
+
+async def _handle_list_tools(
+    ctx: ServerRequestContext,
+    params: mcp.types.PaginatedRequestParams | None,
+) -> mcp.types.ListToolsResult:
+    """FastMCP 4 / MCP SDK v2 向けの tools/list リクエストハンドラ。"""
+    with bind_request_context(ctx):
+        return mcp.types.ListToolsResult(tools=await dynamic_list_tools())
+
+
+async def _handle_call_tool(
+    ctx: ServerRequestContext,
+    params: mcp.types.CallToolRequestParams,
+) -> mcp.types.CallToolResult:
+    """FastMCP 4 / MCP SDK v2 向けの tools/call リクエストハンドラ。"""
+    with bind_request_context(ctx):
+        content = await dynamic_call_tool(params.name, params.arguments or {})
+        return mcp.types.CallToolResult(content=list(content))
+
+
+gateway_mcp._mcp_server.add_request_handler(
+    "tools/list",
+    mcp.types.PaginatedRequestParams,
+    _handle_list_tools,
+)
+gateway_mcp._mcp_server.add_request_handler(
+    "tools/call",
+    mcp.types.CallToolRequestParams,
+    _handle_call_tool,
+)

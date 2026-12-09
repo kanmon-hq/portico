@@ -41,7 +41,7 @@ flowchart TD
             GOOGLE["Google Adapter"]
         end
         
-        DB_POOL["PostgreSQL プール<br/>• mcp 独立スキーマ (RLS)"]
+        STORE["ゼロ運用マスターストア<br/>• SQLite / AWS DynamoDB / GCP / Azure"]
     end
     
     EXT_SaaS["外部 SaaS (Slack / Google)"]
@@ -56,7 +56,7 @@ flowchart TD
     ROUTER --> CoreServices
     
     CoreServices --> Adapters
-    CoreServices --> DB_POOL
+    CoreServices --> STORE
     CoreServices -->|"プロキシ実行"| EXT_MCP
     
     Adapters -->|"API 連携 (モック切替可)"| EXT_SaaS
@@ -85,19 +85,18 @@ MCP Gateway は、ツール探索・実行を MCP プロトコルに一本化し
 sequenceDiagram
     participant Main as FastAPI (main.py)
     participant Hub as FastMCP Hub
-    participant DB as PostgreSQL (mcp schema)
+    participant Store as マスターストア (DynamoDB / SQLite)
 
     Note over Main: 起動処理開始 (Startup)
     Main->>Main: validate_crypto_config()
     Main->>Main: validate_gateway_auth_config()
-    Main->>DB: init_mcp_db() 呼び出し
-    DB->>DB: CREATE SCHEMA IF NOT EXISTS mcp;
-    DB->>DB: CREATE TABLE mcp.external_servers & RLS ポリシー作成
+    Main->>Store: init_storage() 呼び出し
+    Store->>Store: テーブル・接続リソースの初期化
     Main->>Hub: 標準ツール (Slack, Google) のディスパッチ登録
     Note over Main: 起動完了 (ポート 8001 受付開始)
 
     Note over Main: 終了処理 (Shutdown)
-    Main->>DB: コネクションプールの解放
+    Main->>Store: close_storage() によるリソース解放
     Note over Main: シャットダウン完了
 ```
 

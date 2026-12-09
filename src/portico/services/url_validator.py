@@ -10,6 +10,8 @@ import logging
 import socket
 from urllib.parse import urlparse
 
+from portico.core.config import ALLOWED_PRIVATE_HOSTS, ALLOWED_PRIVATE_NETWORKS
+
 logger = logging.getLogger(__name__)
 
 # 明示的にブロックする危険なメタデータ IP
@@ -25,12 +27,30 @@ class SSRFValidationError(ValueError):
     pass
 
 
-def validate_mcp_url(url: str, allow_local: bool = False) -> None:
+def _is_ip_allowed_in_networks(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, networks: list[str]) -> bool:
+    for net_str in networks:
+        try:
+            net = ipaddress.ip_network(net_str, strict=False)
+            if ip in net:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def validate_mcp_url(
+    url: str,
+    allow_local: bool = False,
+    allowed_networks: list[str] | None = None,
+    allowed_hosts: list[str] | None = None,
+) -> None:
     """
     指定された URL のホスト名および解決先 IP アドレスを検査する。
 
     :param url: 検証対象の URL (e.g. "https://mcp.external.example.com/sse")
-    :param allow_local: ローカル開発環境シミュレータでのプライベート IP 許可フラグ
+    :param allow_local: ローカル開発環境シミュレータでのプライベート/ループバック IP 許可フラグ
+    :param allowed_networks: VPC内等の許可プライベート CIDR リスト (P-3)
+    :param allowed_hosts: 許可プライベートホスト名リスト (P-3)
     :raises SSRFValidationError: 禁止された IP 帯またはスキーマの場合
     """
     if not url or not isinstance(url, str):
@@ -43,6 +63,9 @@ def validate_mcp_url(url: str, allow_local: bool = False) -> None:
     hostname = parsed.hostname
     if not hostname:
         raise SSRFValidationError("URL must include a valid hostname")
+
+    effective_networks = allowed_networks if allowed_networks is not None else ALLOWED_PRIVATE_NETWORKS
+    effective_hosts = allowed_hosts if allowed_hosts is not None else ALLOWED_PRIVATE_HOSTS
 
     # ホスト名文字列での簡易チェック
     lower_host = hostname.lower()
@@ -66,6 +89,7 @@ def validate_mcp_url(url: str, allow_local: bool = False) -> None:
             ip = ip.ipv4_mapped
             ip_str = str(ip)
 
+        # メタデータ IP は許可リストの有無にかかわらず常時ブロック (絶対拒否)
         if ip_str in BLOCKED_EXACT_IPS:
             raise SSRFValidationError(f"Access to cloud metadata IP '{ip_str}' is strictly forbidden (SSRF)")
 
@@ -76,6 +100,15 @@ def validate_mcp_url(url: str, allow_local: bool = False) -> None:
                 raise SSRFValidationError(f"Access to unspecified IP '{ip_str}' is forbidden (SSRF)")
             if ip.is_loopback:
                 raise SSRFValidationError(f"Access to loopback IP '{ip_str}' is forbidden (SSRF)")
+
+            # プライベート接続の許可判定 (P-3: VPC 内ラッパー型 MCP)
+            is_host_whitelisted = lower_host in [h.lower() for h in effective_hosts]
+            is_net_whitelisted = _is_ip_allowed_in_networks(ip, effective_networks)
+
+            if is_host_whitelisted or is_net_whitelisted:
+                # 許可リストにマッチしたプライベート IP は通過
+                continue
+
             if ip.is_private:
                 raise SSRFValidationError(f"Access to private network IP '{ip_str}' is forbidden (SSRF)")
             if ip.is_link_local:

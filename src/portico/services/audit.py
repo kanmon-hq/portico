@@ -37,6 +37,9 @@ def log_tool_execution(
         "key_prefix": context.key_prefix if context else None,
         "service_id": context.service_id if context else None,
         "is_proxied": context.is_proxied if context else False,
+        "request_id": context.request_id if context else None,
+        "idempotency_key": context.idempotency_key if context else None,
+        "workflow_execution_id": context.workflow_execution_id if context else None,
         "error": error_message,
     }
     if extra:

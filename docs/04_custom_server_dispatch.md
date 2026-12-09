@@ -24,7 +24,7 @@ MCP Gateway は、標準組み込みツール（Slack, Google）だけでなく�
 flowchart TD
     ADMIN["管理者 / コントロールプレーン"] -->|"1. 登録: POST /v1/servers"| API["servers.py (登録ハンドラー)"]
     API -->|"2. SSRF 検証 & tools/list プローブ"| EXT["外部カスタム MCP サーバー"]
-    API -->|"3. 暗号化して保存"| DB[("PostgreSQL (mcp.external_servers)")]
+    API -->|"3. 封筒暗号化して保存"| DB[("マスターストア (DynamoDB / SQLite)")]
     
     CLIENT["MCP クライアント (Claude / LangGraph)"] -->|"4. tools/list リクエスト (/v1/sse)"| HUB["FastMCP Hub"]
     HUB -->|"5. 並列フェッチ & TTL キャッシュ"| EXT

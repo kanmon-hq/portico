@@ -18,3 +18,6 @@ class RequestContext(BaseModel):
     key_prefix: str | None = Field(default=None, description="Tollgate APIキーのプレフィックス (X-Key-Prefix)")
     service_id: str | None = Field(default=None, description="Tollgate サービスID (X-Service-ID)")
     is_proxied: bool = Field(default=False, description="Tollgate 等のリバースプロキシ経由で認証されたかどうか")
+    request_id: str | None = Field(default=None, description="リクエスト追跡ID (X-Request-ID)")
+    idempotency_key: str | None = Field(default=None, description="冪等キー (Idempotency-Key)")
+    workflow_execution_id: str | None = Field(default=None, description="ワークフロー実行ID (X-Workflow-Execution-ID)")
