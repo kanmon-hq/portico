@@ -333,3 +333,43 @@ def test_get_scopes_helper():
     assert get_scopes("read,write", None) == ["read", "write"]
     assert get_scopes(None, "admin audit") == ["admin", "audit"]
     assert get_scopes("read, read, write", None) == ["read", "write"]
+
+
+def test_list_and_sync_tools_with_streamable_http_sse(client: TestClient):
+    """GET /v1/tools と POST /v1/tools/sync が Streamable HTTP (SSE) 応答を正しくパースして返却する。"""
+    repo = get_server_repository()
+    asyncio.run(
+        repo.create_server(
+            "tenant_sse_tools",
+            {
+                "id": "srv-sse-1",
+                "name": "Docs MCP",
+                "url": "https://docs.example.com/mcp",
+                "status": "active",
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+            },
+        )
+    )
+
+    sse_body = (
+        "event: message\n"
+        'data: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search_docs","description":"Search documentation","inputSchema":{"type":"object"}}]}}\n\n'
+    )
+    mock_resp = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=sse_body)
+
+    with patch("httpx.AsyncClient.post", return_value=mock_resp):
+        list_resp = client.get("/v1/tools", headers={"X-Tenant-ID": "tenant_sse_tools"})
+        assert list_resp.status_code == 200
+        tools = list_resp.json()
+        assert len(tools) == 1
+        assert tools[0]["name"] == "docs_mcp__search_docs"
+        assert tools[0]["original_name"] == "search_docs"
+        assert tools[0]["parameters"] == {"type": "object"}
+
+        sync_resp = client.post("/v1/tools/sync", headers={"X-Tenant-ID": "tenant_sse_tools"})
+        assert sync_resp.status_code == 200
+        sync_data = sync_resp.json()
+        assert sync_data["status"] == "success"
+        assert sync_data["tenant_id"] == "tenant_sse_tools"
+        assert sync_data["tools_count"] == 1

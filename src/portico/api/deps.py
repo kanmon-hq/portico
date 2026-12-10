@@ -58,6 +58,7 @@ def get_request_context(
     x_gateway_secret: str | None = Header(None, alias="X-Gateway-Secret"),
     authorization: str | None = Header(None, alias="Authorization"),
     x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    x_user_id: str | None = Header(None, alias="X-User-ID"),
     x_key_id: str | None = Header(None, alias="X-Key-ID"),
     x_key_prefix: str | None = Header(None, alias="X-Key-Prefix"),
     x_service_id: str | None = Header(None, alias="X-Service-ID"),
@@ -67,6 +68,7 @@ def get_request_context(
     x_workflow_execution_id: str | None = Header(None, alias="X-Workflow-Execution-ID"),
     x_workflow_run_id: str | None = Header(None, alias="X-Workflow-Run-ID"),
     tenant_id: str | None = Query(None),
+    user_id: str | None = Query(None),
 ) -> RequestContext:
     """
     Kura 仕様に準拠した Gateway リクエストコンテキスト解決 & 共有シークレット検証。
@@ -75,11 +77,16 @@ def get_request_context(
     - INSECURE_NO_GATEWAY_AUTH=true 時はシークレット検証をバイパス。
     - リクエストID、冪等キー、ワークフロー実行IDを透過的に保持。
     """
-    # 1. テナントコンフリクトの検証 (Fail-Fast)
+    # 1. テナント・ユーザーコンフリクトの検証 (Fail-Fast)
     if x_tenant_id and tenant_id and x_tenant_id.strip() != tenant_id.strip():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant ID conflict: Header X-Tenant-ID does not match query tenant_id",
+        )
+    if x_user_id and user_id and x_user_id.strip() != user_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User ID conflict: Header X-User-ID does not match query user_id",
         )
 
     # 2. Gateway 共有シークレットの検証 (Kura 準拠)
@@ -91,6 +98,7 @@ def get_request_context(
         )
 
     resolved_tenant = (x_tenant_id or tenant_id or DEFAULT_TENANT_ID).strip()
+    resolved_user = (x_user_id or user_id or "").strip() or None
     is_proxied = bool(x_tenant_id and x_key_id)
 
     resolved_request_id = x_request_id.strip() if x_request_id and x_request_id.strip() else None
@@ -99,6 +107,7 @@ def get_request_context(
 
     return RequestContext(
         tenant_id=resolved_tenant,
+        user_id=resolved_user,
         key_id=x_key_id,
         key_prefix=x_key_prefix,
         service_id=x_service_id,
@@ -114,6 +123,18 @@ def get_tenant_id(
 ) -> str:
     """リクエストコンテキストからテナントIDを解決する（後方互換性用）。"""
     return ctx.tenant_id
+
+
+def require_user_id(
+    ctx: RequestContext = Depends(get_request_context),
+) -> str:
+    """ユーザー個別操作エンドポイントで X-User-ID の存在を必須検証する (Fail-Fast)。"""
+    if not ctx.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Missing X-User-ID header for user-scoped operation",
+        )
+    return ctx.user_id
 
 
 def require_internal_api_key(

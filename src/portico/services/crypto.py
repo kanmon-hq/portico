@@ -357,15 +357,20 @@ def encrypt_auth_config(
     tenant_id: str = "default",
     purpose: str = DEFAULT_PURPOSE,
     key_id: str | None = None,
+    user_id: str | None = None,
 ) -> str:
     """
-    認証設定辞書を JSON 文字列化し、テナント別封筒暗号化 (P-1) で暗号化する。
+    認証設定辞書を JSON 文字列化し、テナント別 (およびユーザー別) 封筒暗号化 (P-1) で暗号化する。
     """
     if not auth_config:
         return ""
     serialized = json.dumps(auth_config)
     encryptor = get_envelope_encryptor()
-    context = {"tenant_id": tenant_id, "purpose": purpose}
+    context: dict[str, str] = {"tenant_id": tenant_id, "purpose": purpose}
+    if user_id:
+        context["user_id"] = user_id
+        if purpose == DEFAULT_PURPOSE:
+            context["purpose"] = "mcp_user_auth"
     return encryptor.encrypt(serialized, context=context, key_id=key_id)
 
 
@@ -373,12 +378,30 @@ def decrypt_auth_config(
     encrypted_text: str | None,
     tenant_id: str = "default",
     purpose: str = DEFAULT_PURPOSE,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """
     暗号化された認証設定文字列を復号して辞書に戻す。
     旧形式 (enc:v1:) のデータも自動検知して透過的に復号する (後方互換対応)。
+    user_id 指定時は (tenant_id, user_id) の厳格な AAD / コンテキスト一致を要求し、他テナント・他ユーザーへのフォールバックを禁止する。
     """
     if not encrypted_text:
+        return {}
+
+    # ユーザー別資格情報の厳格復号 (フォールバック禁止)
+    if user_id:
+        eff_purpose = "mcp_user_auth" if purpose == DEFAULT_PURPOSE else purpose
+        context = {"tenant_id": tenant_id, "user_id": user_id, "purpose": eff_purpose}
+        try:
+            if encrypted_text.startswith(PREFIX_V2_KMS):
+                decrypted = KMSEnvelopeEncryptor().decrypt(encrypted_text, context=context)
+                return json.loads(decrypted) if decrypted else {}
+            if encrypted_text.startswith(PREFIX_V2_LOCAL):
+                decrypted = LocalEnvelopeEncryptor().decrypt(encrypted_text, context=context)
+                return json.loads(decrypted) if decrypted else {}
+        except Exception:
+            logger.warning("Failed to decrypt user auth config for tenant=%s user=%s", tenant_id, user_id)
+            return {}
         return {}
 
     # 後方互換性: v1 形式の復号

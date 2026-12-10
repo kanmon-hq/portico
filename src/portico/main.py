@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
@@ -48,7 +49,7 @@ async def lifespan(app: FastAPI):
     await close_storage()
 
 
-COMMON_RESPONSES = {
+COMMON_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse, "description": "API キーが無効または未指定"},
     403: {"model": ErrorResponse, "description": "アクセス権限不足 (管理者またはテナント権限不足)"},
     404: {
@@ -89,11 +90,12 @@ app = FastAPI(
 
 
 if resolved_scalar_url and resolved_openapi_url:
+    _openapi_url: str = resolved_openapi_url
 
     @app.get(resolved_scalar_url, include_in_schema=False)
     async def scalar_docs() -> HTMLResponse:
         """Scalar API Reference ドキュメント UI を返却"""
-        spec_url = f"{ROOT_PATH.rstrip('/')}{resolved_openapi_url}" if ROOT_PATH and ROOT_PATH != "/" and not resolved_openapi_url.startswith("http") else resolved_openapi_url
+        spec_url = f"{ROOT_PATH.rstrip('/')}{_openapi_url}" if ROOT_PATH and ROOT_PATH != "/" and not _openapi_url.startswith("http") else _openapi_url
         html = f"""<!doctype html>
 <html>
   <head>

@@ -45,3 +45,41 @@ class BaseServerRepository(ABC):
     async def delete_server(self, tenant_id: str, server_id: str) -> bool:
         """サーバー定義を削除"""
         ...
+
+    # ─── ユーザー個別資格情報 (user_credentials) ────────────────────────
+
+    @abstractmethod
+    async def get_user_credential(self, tenant_id: str, user_id: str, server_id: str) -> dict[str, Any] | None:
+        """指定テナント・ユーザー・サーバーの個別資格情報を取得"""
+        ...
+
+    @abstractmethod
+    async def list_user_credentials(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
+        """指定テナント・ユーザーの全個別資格情報一覧を取得"""
+        ...
+
+    @abstractmethod
+    async def upsert_user_credential(
+        self,
+        tenant_id: str,
+        user_id: str,
+        server_id: str,
+        credential_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """ユーザー個別資格情報を登録または更新"""
+        ...
+
+    @abstractmethod
+    async def delete_user_credential(self, tenant_id: str, user_id: str, server_id: str) -> bool:
+        """指定サーバーに対するユーザー個別資格情報を削除"""
+        ...
+
+    @abstractmethod
+    async def delete_user_credentials_for_server(self, tenant_id: str, server_id: str) -> int:
+        """サーバー削除時に紐づく全ユーザー個別資格情報を削除"""
+        ...
+
+    @abstractmethod
+    async def delete_user_credentials_for_user(self, tenant_id: str, user_id: str) -> int:
+        """ユーザー削除・退会時に該当ユーザーの全資格情報を一括削除"""
+        ...

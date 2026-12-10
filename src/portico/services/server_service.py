@@ -32,7 +32,7 @@ from portico.core.config import (
     TOOL_CACHE_TTL_SECONDS,
 )
 from portico.schemas.context import RequestContext
-from portico.schemas.server import AuthType, ServerCreateRequest
+from portico.schemas.server import AuthType, CredentialScope, ServerCreateRequest, ServerUpdateRequest, UserCredentialUpsertRequest
 from portico.services.audit import log_tool_execution
 from portico.services.crypto import (
     build_auth_headers,
@@ -44,11 +44,74 @@ from portico.storage.factory import get_server_repository
 
 logger = logging.getLogger(__name__)
 
+_MCP_ACCEPT_HEADER = "application/json, text/event-stream"
+_MCP_USER_AGENT = "portico-mcp-gateway/1.0"
 
-async def invalidate_tool_cache(tenant_id: str | None = None) -> None:
+
+def _build_mcp_headers(base_headers: dict[str, str] | None = None) -> dict[str, str]:
+    """Streamable HTTP MCP サーバー向けの標準ヘッダーを補完する。"""
+    headers = dict(base_headers or {})
+    lower_keys = {k.lower() for k in headers}
+    if "accept" not in lower_keys:
+        headers["Accept"] = _MCP_ACCEPT_HEADER
+    if "content-type" not in lower_keys:
+        headers["Content-Type"] = "application/json"
+    if "user-agent" not in lower_keys:
+        headers["User-Agent"] = _MCP_USER_AGENT
+    return headers
+
+
+def _parse_mcp_response(resp: httpx.Response) -> dict[str, Any] | None:
+    """JSON または Streamable HTTP の SSE (text/event-stream) レスポンスから JSON-RPC ペイロードを抽出する。"""
+    resp_headers = getattr(resp, "headers", None) or {}
+    content_type = str(resp_headers.get("content-type", "")).lower()
+
+    if "text/event-stream" not in content_type:
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+
+    raw_text = getattr(resp, "text", "")
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return None
+
+    last_payload: dict[str, Any] | None = None
+    data_lines: list[str] = []
+
+    def _flush_event() -> None:
+        nonlocal last_payload
+        if not data_lines:
+            return
+        chunk = "\n".join(data_lines).strip()
+        data_lines.clear()
+        if not chunk:
+            return
+        try:
+            parsed = json.loads(chunk)
+            if isinstance(parsed, dict):
+                last_payload = parsed
+        except Exception:
+            pass
+
+    for line in raw_text.splitlines():
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+        elif not line.strip():
+            _flush_event()
+    _flush_event()
+
+    return last_payload
+
+
+async def invalidate_tool_cache(tenant_id: str | None = None, user_id: str | None = None) -> None:
     """ツール・サーバー定義キャッシュを無効化する。tenant_id 未指定時は全パージ。"""
     cache = get_cache_service()
     if tenant_id:
+        if user_id:
+            await cache.delete(f"tools:{tenant_id}:{user_id}")
         await cache.delete(f"tools:{tenant_id}")
         await cache.delete(f"servers:{tenant_id}")
     else:
@@ -56,8 +119,8 @@ async def invalidate_tool_cache(tenant_id: str | None = None) -> None:
 
 
 def to_server_slug(name: str) -> str:
-    """サーバー名から名前空間用スラッグ (英数字とアンダースコア) を生成する。"""
-    slug = re.sub(r"[^a-zA-Z0-9_]", "_", name.lower()).strip("_")
+    """サーバー名から名前空間用スラッグ (英数字と単一アンダースコア、連続 __ なし) を生成する。"""
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", name.lower()).strip("_")
     return slug or "ext"
 
 
@@ -75,45 +138,72 @@ def _parse_scopes(raw: Any) -> list[str]:
     return []
 
 
-async def list_servers_for_tenant(tenant_id: str) -> list[dict[str, Any]]:
+def _parse_tool_scopes(raw: Any) -> dict[str, list[str]]:
+    if not raw:
+        return {}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): _parse_scopes(v) for k, v in raw.items()}
+
+
+async def list_servers_for_tenant(tenant_id: str, user_id: str | None = None) -> list[dict[str, Any]]:
     """
     テナントの MCP サーバー一覧 (外部登録) を取得する (二段キャッシュ対応)。
-    P-6 (timeout_seconds), P-7 (expires_at) を含有。
+    user_id 指定時は各サーバーの user_connected 状態を付与する。
     """
     cache = get_cache_service()
     cache_key = f"servers:{tenant_id}"
     cached = await cache.get(cache_key)
+    servers: list[dict[str, Any]]
     if cached is not None and isinstance(cached, list):
-        return cached
+        servers = [dict(s) for s in cached]
+    else:
+        repo = get_server_repository()
+        raw_servers = await repo.list_servers(tenant_id)
+        servers = []
+        for r in raw_servers:
+            atype = r.get("auth_type", "none")
+            has_a = bool(r.get("encrypted_auth_config")) or atype != "none"
+            created_val = r.get("created_at")
+            updated_val = r.get("updated_at")
+            timeout_val = r.get("timeout_seconds")
+            servers.append(
+                {
+                    "id": r["id"],
+                    "tenant_id": r["tenant_id"],
+                    "name": r["name"],
+                    "url": r["url"],
+                    "status": r.get("status", "active"),
+                    "auth_type": atype,
+                    "has_auth": has_a,
+                    "credential_scope": r.get("credential_scope", "tenant"),
+                    "scopes": _parse_scopes(r.get("scopes")),
+                    "tool_scopes": _parse_tool_scopes(r.get("tool_scopes")),
+                    "oauth_discovery": bool(r.get("oauth_discovery", False)),
+                    "user_connected": None,
+                    "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
+                    "expires_at": r.get("expires_at"),
+                    "is_builtin": False,
+                    "created_at": created_val.isoformat() if isinstance(created_val, datetime) else str(created_val) if created_val else None,
+                    "updated_at": updated_val.isoformat() if isinstance(updated_val, datetime) else str(updated_val) if updated_val else None,
+                }
+            )
+        await cache.set(cache_key, servers)
+        servers = [dict(s) for s in servers]
 
-    repo = get_server_repository()
-    raw_servers = await repo.list_servers(tenant_id)
-    servers = []
-    for r in raw_servers:
-        atype = r.get("auth_type", "none")
-        has_a = bool(r.get("encrypted_auth_config")) or atype != "none"
-        created_val = r.get("created_at")
-        updated_val = r.get("updated_at")
-        timeout_val = r.get("timeout_seconds")
-        servers.append(
-            {
-                "id": r["id"],
-                "tenant_id": r["tenant_id"],
-                "name": r["name"],
-                "url": r["url"],
-                "status": r.get("status", "active"),
-                "auth_type": atype,
-                "has_auth": has_a,
-                "scopes": _parse_scopes(r.get("scopes")),
-                "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
-                "expires_at": r.get("expires_at"),
-                "is_builtin": False,
-                "created_at": created_val.isoformat() if hasattr(created_val, "isoformat") else str(created_val) if created_val else None,
-                "updated_at": updated_val.isoformat() if hasattr(updated_val, "isoformat") else str(updated_val) if updated_val else None,
-            }
-        )
+    if user_id:
+        repo = get_server_repository()
+        user_creds = await repo.list_user_credentials(tenant_id, user_id)
+        connected_ids = {c["server_id"] for c in user_creds}
+        for s in servers:
+            if s.get("credential_scope") == CredentialScope.USER:
+                s["user_connected"] = s["id"] in connected_ids
 
-    await cache.set(cache_key, servers)
     return servers
 
 
@@ -152,12 +242,17 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
     server_id = f"ext-{uuid.uuid4().hex[:8]}"
     now = datetime.now(UTC)
 
-    # 認証ヘッダー構築
-    auth_headers = build_auth_headers(
-        auth_type=data.auth_type,
-        auth_token=data.auth_token,
-        auth_header_name=data.auth_header_name,
-        custom_headers=data.custom_headers,
+    # 認証ヘッダー構築 (credential_scope='user' の場合は共有ヘッダーを持たない)
+    is_user_scoped = data.credential_scope == CredentialScope.USER
+    auth_headers = (
+        {}
+        if is_user_scoped
+        else build_auth_headers(
+            auth_type=data.auth_type,
+            auth_token=data.auth_token,
+            auth_header_name=data.auth_header_name,
+            custom_headers=data.custom_headers,
+        )
     )
     has_auth = bool(auth_headers) or data.auth_type != AuthType.NONE
 
@@ -166,15 +261,19 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
         "auth_type": str(data.auth_type),
         "headers": auth_headers,
     }
+    if data.auth_header_name:
+        auth_config_dict["auth_header_name"] = data.auth_header_name
     if data.auth_type == AuthType.OAUTH2:
         auth_config_dict.update(
             {
+                "oauth_authorize_url": data.oauth_authorize_url,
                 "oauth_token_url": data.oauth_token_url,
                 "oauth_client_id": data.oauth_client_id,
                 "oauth_client_secret": data.oauth_client_secret,
-                "oauth_refresh_token": data.oauth_refresh_token,
-                "access_token": data.auth_token,
-                "expires_at": data.expires_at,
+                "oauth_scopes": data.oauth_scopes,
+                "oauth_refresh_token": None if is_user_scoped else data.oauth_refresh_token,
+                "access_token": None if is_user_scoped else data.auth_token,
+                "expires_at": None if is_user_scoped else data.expires_at,
             }
         )
 
@@ -195,7 +294,7 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
     async with httpx.AsyncClient(timeout=3.0) as client:
         try:
             rpc_req = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-            resp = await client.post(normalized_url, headers=auth_headers, json=rpc_req)
+            resp = await client.post(normalized_url, headers=_build_mcp_headers(auth_headers), json=rpc_req)
             if resp.status_code in (200, 401, 403):
                 probe_ok = True
         except Exception:
@@ -210,8 +309,11 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
         "url": data.url,
         "status": status,
         "auth_type": str(data.auth_type),
+        "credential_scope": str(data.credential_scope),
         "encrypted_auth_config": encrypted_auth,
         "scopes": data.scopes,
+        "tool_scopes": data.tool_scopes,
+        "oauth_discovery": bool(data.oauth_discovery),
         "timeout_seconds": data.timeout_seconds,
         "expires_at": data.expires_at,
         "created_at": now.isoformat(),
@@ -230,11 +332,128 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
         "status": saved["status"],
         "auth_type": saved["auth_type"],
         "has_auth": has_auth,
+        "credential_scope": saved.get("credential_scope", "tenant"),
         "scopes": _parse_scopes(saved.get("scopes")),
+        "tool_scopes": _parse_tool_scopes(saved.get("tool_scopes")),
+        "oauth_discovery": bool(saved.get("oauth_discovery", False)),
+        "user_connected": False if is_user_scoped else None,
         "timeout_seconds": saved.get("timeout_seconds"),
         "expires_at": saved.get("expires_at"),
         "is_builtin": False,
         "created_at": saved.get("created_at"),
+    }
+
+
+async def update_external_server(
+    server_id: str,
+    data: ServerUpdateRequest,
+    tenant_id: str,
+) -> dict[str, Any]:
+    """既存外部 MCP サーバーの設定を部分更新する (PATCH /v1/servers/{server_id})。"""
+    repo = get_server_repository()
+    existing = await repo.get_server(tenant_id, server_id)
+    if not existing:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail="指定された外部 MCP サーバーが見つかりません。",
+        )
+
+    fields_set = data.model_fields_set
+    update_payload: dict[str, Any] = {"updated_at": datetime.now(UTC).isoformat()}
+
+    for field in ("name", "url", "scopes", "tool_scopes", "oauth_discovery", "timeout_seconds", "expires_at"):
+        if field in fields_set:
+            update_payload[field] = getattr(data, field)
+
+    eff_auth_type = str(data.auth_type) if "auth_type" in fields_set and data.auth_type is not None else str(existing.get("auth_type", "none"))
+    eff_cred_scope = (
+        str(data.credential_scope)
+        if "credential_scope" in fields_set and data.credential_scope is not None
+        else str(existing.get("credential_scope", "tenant"))
+    )
+    if "auth_type" in fields_set and data.auth_type is not None:
+        update_payload["auth_type"] = eff_auth_type
+    if "credential_scope" in fields_set and data.credential_scope is not None:
+        update_payload["credential_scope"] = eff_cred_scope
+
+    auth_fields = {
+        "auth_type",
+        "credential_scope",
+        "auth_token",
+        "auth_header_name",
+        "custom_headers",
+        "oauth_authorize_url",
+        "oauth_token_url",
+        "oauth_client_id",
+        "oauth_client_secret",
+        "oauth_refresh_token",
+        "oauth_scopes",
+        "expires_at",
+    }
+    if fields_set & auth_fields:
+        auth_cfg = decrypt_auth_config(existing.get("encrypted_auth_config"), tenant_id=tenant_id)
+        auth_cfg["auth_type"] = eff_auth_type
+        is_user_scoped = eff_cred_scope == CredentialScope.USER
+
+        if "auth_header_name" in fields_set:
+            auth_cfg["auth_header_name"] = data.auth_header_name
+
+        if is_user_scoped:
+            auth_cfg["headers"] = {}
+        elif fields_set & {"auth_token", "auth_header_name", "custom_headers", "auth_type"}:
+            new_headers = build_auth_headers(
+                auth_type=eff_auth_type,
+                auth_token=data.auth_token,
+                auth_header_name=data.auth_header_name or auth_cfg.get("auth_header_name"),
+                custom_headers=data.custom_headers,
+            )
+            if new_headers or eff_auth_type == AuthType.NONE:
+                auth_cfg["headers"] = new_headers
+
+        for oa_field in (
+            "oauth_authorize_url",
+            "oauth_token_url",
+            "oauth_client_id",
+            "oauth_client_secret",
+            "oauth_scopes",
+        ):
+            if oa_field in fields_set:
+                auth_cfg[oa_field] = getattr(data, oa_field)
+
+        if not is_user_scoped:
+            if "oauth_refresh_token" in fields_set:
+                auth_cfg["oauth_refresh_token"] = data.oauth_refresh_token
+            if "auth_token" in fields_set:
+                auth_cfg["access_token"] = data.auth_token
+            if "expires_at" in fields_set:
+                auth_cfg["expires_at"] = data.expires_at
+
+        has_auth_cfg = bool(auth_cfg.get("headers")) or eff_auth_type != AuthType.NONE
+        update_payload["encrypted_auth_config"] = (
+            encrypt_auth_config(auth_cfg, tenant_id=tenant_id) if has_auth_cfg else None
+        )
+
+    saved = await repo.update_server(tenant_id, server_id, update_payload) or existing
+    await invalidate_tool_cache(tenant_id)
+    has_auth = bool(saved.get("encrypted_auth_config")) or saved.get("auth_type", "none") != "none"
+    return {
+        "id": saved["id"],
+        "tenant_id": tenant_id,
+        "name": saved["name"],
+        "url": saved["url"],
+        "status": saved.get("status", "active"),
+        "auth_type": saved.get("auth_type", "none"),
+        "has_auth": has_auth,
+        "credential_scope": saved.get("credential_scope", "tenant"),
+        "scopes": _parse_scopes(saved.get("scopes")),
+        "tool_scopes": _parse_tool_scopes(saved.get("tool_scopes")),
+        "oauth_discovery": bool(saved.get("oauth_discovery", False)),
+        "user_connected": None,
+        "timeout_seconds": saved.get("timeout_seconds"),
+        "expires_at": saved.get("expires_at"),
+        "is_builtin": False,
+        "created_at": saved.get("created_at"),
+        "updated_at": saved.get("updated_at"),
     }
 
 
@@ -247,6 +466,107 @@ async def remove_external_server(server_id: str, tenant_id: str) -> bool:
     return deleted
 
 
+# ─── ユーザー個別資格情報管理 (credential_scope='user') ─────────────────
+
+
+async def upsert_user_credential_for_server(
+    tenant_id: str,
+    user_id: str,
+    server_id: str,
+    data: UserCredentialUpsertRequest,
+) -> dict[str, Any]:
+    """API キー / PAT / カスタムヘッダーをユーザー単位で封筒暗号化保存する。"""
+    repo = get_server_repository()
+    server = await repo.get_server(tenant_id, server_id)
+    if not server:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="MCP server not found")
+
+    eff_auth_type = str(data.auth_type) if data.auth_type else str(server.get("auth_type", "bearer"))
+    server_auth_cfg = decrypt_auth_config(server.get("encrypted_auth_config"), tenant_id=tenant_id)
+    eff_header_name = data.auth_header_name or server_auth_cfg.get("auth_header_name")
+
+    headers = build_auth_headers(
+        auth_type=eff_auth_type,
+        auth_token=data.auth_token,
+        auth_header_name=eff_header_name,
+        custom_headers=data.custom_headers,
+    )
+    if not headers:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="User credential must provide auth_token or custom_headers",
+        )
+
+    now = datetime.now(UTC).isoformat()
+    auth_cfg = {
+        "auth_type": eff_auth_type,
+        "headers": headers,
+        "expires_at": data.expires_at,
+    }
+    encrypted = encrypt_auth_config(auth_cfg, tenant_id=tenant_id, user_id=user_id)
+    saved = await repo.upsert_user_credential(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        server_id=server_id,
+        credential_data={
+            "auth_type": eff_auth_type,
+            "encrypted_auth_config": encrypted,
+            "expires_at": data.expires_at,
+            "created_at": now,
+            "updated_at": now,
+        },
+    )
+    await invalidate_tool_cache(tenant_id, user_id=user_id)
+    return {
+        "server_id": server_id,
+        "tenant_id": tenant_id,
+        "user_id": user_id,
+        "connected": True,
+        "auth_type": eff_auth_type,
+        "auth_flow": "oauth" if eff_auth_type == "oauth2" else "manual_token",
+        "expires_at": saved.get("expires_at"),
+        "updated_at": saved.get("updated_at"),
+    }
+
+
+async def get_user_credential_status(tenant_id: str, user_id: str, server_id: str) -> dict[str, Any]:
+    """指定サーバーに対するユーザーの連携ステータスのみ返却する (機密値は返却しない)。"""
+    repo = get_server_repository()
+    server = await repo.get_server(tenant_id, server_id)
+    if not server:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="MCP server not found")
+
+    cred = await repo.get_user_credential(tenant_id, user_id, server_id)
+    srv_auth_type = str(server.get("auth_type", "none"))
+    auth_flow = "oauth" if srv_auth_type == "oauth2" else ("manual_token" if srv_auth_type != "none" else "none")
+    return {
+        "server_id": server_id,
+        "tenant_id": tenant_id,
+        "user_id": user_id,
+        "connected": cred is not None,
+        "auth_type": str(cred.get("auth_type")) if cred else srv_auth_type,
+        "auth_flow": auth_flow,
+        "expires_at": cred.get("expires_at") if cred else None,
+        "updated_at": cred.get("updated_at") if cred else None,
+    }
+
+
+async def delete_user_credential_for_server(tenant_id: str, user_id: str, server_id: str) -> bool:
+    """対象サーバーのユーザー資格情報を削除する。"""
+    repo = get_server_repository()
+    deleted = await repo.delete_user_credential(tenant_id, user_id, server_id)
+    await invalidate_tool_cache(tenant_id, user_id=user_id)
+    return deleted
+
+
+async def delete_all_user_credentials_for_user(tenant_id: str, user_id: str) -> int:
+    """ユーザー削除・退会時に該当ユーザーの全資格情報を一括削除する。"""
+    repo = get_server_repository()
+    count = await repo.delete_user_credentials_for_user(tenant_id, user_id)
+    await invalidate_tool_cache(tenant_id, user_id=user_id)
+    return count
+
+
 # ─── P-2: OAuth2 トークン自動リフレッシュ ───────────────────────────────
 
 
@@ -254,6 +574,7 @@ async def _refresh_oauth_token_if_needed(
     server: dict[str, Any],
     auth_cfg: dict[str, Any],
     tenant_id: str,
+    user_id: str | None = None,
 ) -> dict[str, str]:
     """
     OAuth2 認証情報が設定されている場合、有効期限を確認して必要に応じてリフレッシュを発行する。
@@ -315,14 +636,30 @@ async def _refresh_oauth_token_if_needed(
                 headers["Authorization"] = f"Bearer {new_token}"
                 auth_cfg["headers"] = headers
 
-                # 暗号化してストレージ書き戻し
-                new_enc = encrypt_auth_config(auth_cfg, tenant_id=tenant_id)
+                # 暗号化してストレージ書き戻し (user_id 指定時は user_credentials へ保存)
                 repo = get_server_repository()
-                await repo.update_server(
-                    tenant_id,
-                    server["id"],
-                    {"encrypted_auth_config": new_enc, "expires_at": new_exp},
-                )
+                if user_id:
+                    new_enc = encrypt_auth_config(auth_cfg, tenant_id=tenant_id, user_id=user_id)
+                    now_iso = datetime.now(UTC).isoformat()
+                    await repo.upsert_user_credential(
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        server_id=server["id"],
+                        credential_data={
+                            "auth_type": "oauth2",
+                            "encrypted_auth_config": new_enc,
+                            "expires_at": new_exp,
+                            "created_at": now_iso,
+                            "updated_at": now_iso,
+                        },
+                    )
+                else:
+                    new_enc = encrypt_auth_config(auth_cfg, tenant_id=tenant_id)
+                    await repo.update_server(
+                        tenant_id,
+                        server["id"],
+                        {"encrypted_auth_config": new_enc, "expires_at": new_exp},
+                    )
                 logger.info("✅ OAuth token refreshed successfully for server %s", server.get("id"))
     except Exception as exc:
         logger.warning("Failed to refresh OAuth token for server %s: %s", server.get("id"), exc)
@@ -330,20 +667,35 @@ async def _refresh_oauth_token_if_needed(
     return headers
 
 
-async def get_external_servers_with_auth(tenant_id: str) -> list[dict[str, Any]]:
+async def get_external_servers_with_auth(tenant_id: str, user_id: str | None = None) -> list[dict[str, Any]]:
     """
     テナントの全外部 MCP サーバーの URL と復号された認証ヘッダー、スコープ、識別情報のリストを取得する。
-    P-1: テナント別封筒暗号化復号
-    P-2: OAuth2 トークンリフレッシュ対応
-    P-6: タイムアウト設定
+    credential_scope='user' のサーバーは (tenant_id, user_id) の個別資格情報のみを使用し、共有トークンへフォールバックしない。
     """
     repo = get_server_repository()
     raw_servers = await repo.list_servers(tenant_id)
+    user_cred_map: dict[str, dict[str, Any]] = {}
+    if user_id:
+        for cred in await repo.list_user_credentials(tenant_id, user_id):
+            user_cred_map[cred["server_id"]] = cred
+
     results = []
     for r in raw_servers:
-        auth_cfg = decrypt_auth_config(r.get("encrypted_auth_config"), tenant_id=tenant_id)
-        # P-2: OAuth トークン自動リフレッシュ判定
-        headers = await _refresh_oauth_token_if_needed(r, auth_cfg, tenant_id)
+        cred_scope = r.get("credential_scope", "tenant")
+        user_connected: bool | None = None
+        if cred_scope == CredentialScope.USER:
+            cred = user_cred_map.get(r["id"]) if user_id else None
+            if cred and user_id:
+                auth_cfg = decrypt_auth_config(cred.get("encrypted_auth_config"), tenant_id=tenant_id, user_id=user_id)
+                headers = await _refresh_oauth_token_if_needed(r, auth_cfg, tenant_id, user_id=user_id)
+                user_connected = bool(headers)
+            else:
+                headers = {}
+                user_connected = False
+        else:
+            auth_cfg = decrypt_auth_config(r.get("encrypted_auth_config"), tenant_id=tenant_id)
+            headers = await _refresh_oauth_token_if_needed(r, auth_cfg, tenant_id)
+
         s_name = r.get("name") or "External"
         timeout_val = r.get("timeout_seconds")
         results.append(
@@ -353,7 +705,11 @@ async def get_external_servers_with_auth(tenant_id: str) -> list[dict[str, Any]]
                 "headers": headers,
                 "name": s_name,
                 "slug": to_server_slug(s_name),
+                "auth_type": r.get("auth_type", "none"),
+                "credential_scope": cred_scope,
+                "user_connected": user_connected,
                 "scopes": _parse_scopes(r.get("scopes")),
+                "tool_scopes": _parse_tool_scopes(r.get("tool_scopes")),
                 "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
                 "expires_at": r.get("expires_at"),
             }
@@ -401,19 +757,19 @@ async def get_credential_expirations_for_tenant(tenant_id: str) -> list[dict[str
     return results
 
 
-async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False) -> list[dict[str, Any]]:
+async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False, user_id: str | None = None) -> list[dict[str, Any]]:
     """
     外部 MCP サーバーからクロールした全ツールを統合して返却する。
-    二段キャッシュ (L1: Memory + L2: Valkey) を活用してマイクロ秒応答。
+    user_id 指定時はキャッシュキーを tools:{tenant_id}:{user_id} に分離する。
     """
     cache = get_cache_service()
-    cache_key = f"tools:{tenant_id}"
+    cache_key = f"tools:{tenant_id}:{user_id}" if user_id else f"tools:{tenant_id}"
     if not force_refresh:
         cached = await cache.get(cache_key)
         if cached is not None and isinstance(cached, list):
             return cached
 
-    servers = await get_external_servers_with_auth(tenant_id)
+    servers = await get_external_servers_with_auth(tenant_id, user_id=user_id)
     if not servers:
         await cache.set(cache_key, [], ttl=TOOL_CACHE_TTL_SECONDS)
         return []
@@ -422,6 +778,9 @@ async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False) -> l
         normalized = s["url"].rstrip("/")
         headers = s["headers"]
         server_scopes = s.get("scopes", [])
+        tool_scopes_map: dict[str, list[str]] = s.get("tool_scopes", {})
+        cred_scope = s.get("credential_scope", "tenant")
+        user_connected = s.get("user_connected")
         server_id = s.get("id")
         server_name = s.get("name", "External")
         server_slug = s.get("slug") or to_server_slug(server_name)
@@ -441,15 +800,42 @@ async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False) -> l
         try:
             rpc_req = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
             req_timeout = server_timeout or EXTERNAL_MCP_TIMEOUT_SECONDS
-            rpc_resp = await client.post(normalized, headers=headers, json=rpc_req, timeout=req_timeout)
-            if rpc_resp.status_code == 200:
-                rdata = rpc_resp.json()
+            mcp_headers = _build_mcp_headers(headers)
+            rpc_resp = await client.post(normalized, headers=mcp_headers, json=rpc_req, timeout=req_timeout)
+            rdata = _parse_mcp_response(rpc_resp) if rpc_resp.status_code == 200 else None
+
+            # セッション初期化必須サーバー向けフォールバック (initialize -> Mcp-Session-Id -> tools/list)
+            if rdata is None or (isinstance(rdata, dict) and "error" in rdata and "result" not in rdata):
+                init_req = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "portico", "version": "1.0.0"},
+                    },
+                }
+                init_resp = await client.post(normalized, headers=mcp_headers, json=init_req, timeout=req_timeout)
+                init_headers = getattr(init_resp, "headers", None) or {}
+                session_id = init_headers.get("mcp-session-id")
+                if session_id:
+                    session_headers = {**mcp_headers, "Mcp-Session-Id": session_id}
+                    rpc_resp = await client.post(
+                        normalized,
+                        headers=session_headers,
+                        json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                        timeout=req_timeout,
+                    )
+                    if rpc_resp.status_code == 200:
+                        rdata = _parse_mcp_response(rpc_resp)
+
+            if isinstance(rdata, dict):
                 tools_list = []
-                if isinstance(rdata, dict):
-                    if "result" in rdata and isinstance(rdata["result"], dict):
-                        tools_list = rdata["result"].get("tools", [])
-                    elif "tools" in rdata:
-                        tools_list = rdata["tools"]
+                if "result" in rdata and isinstance(rdata["result"], dict):
+                    tools_list = rdata["result"].get("tools", [])
+                elif "tools" in rdata:
+                    tools_list = rdata["tools"]
                 server_tools = []
                 for item in tools_list:
                     if isinstance(item, dict) and "name" in item:
@@ -460,8 +846,14 @@ async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False) -> l
                         item["server_id"] = server_id
                         item["server_name"] = server_name
                         item["is_builtin"] = False
+                        item["requires_user_auth"] = cred_scope == CredentialScope.USER
+                        item["user_connected"] = user_connected
                         item.setdefault("app", server_name)
-                        item.setdefault("scopes", server_scopes)
+                        extra_tool_scopes = tool_scopes_map.get(orig_name) or tool_scopes_map.get(namespaced_name) or []
+                        merged_scopes = list(dict.fromkeys([*server_scopes, *extra_tool_scopes]))
+                        item.setdefault("scopes", merged_scopes)
+                        if "inputSchema" in item and "parameters" not in item:
+                            item["parameters"] = item["inputSchema"]
                         if server_timeout is not None:
                             item.setdefault("timeout_seconds", server_timeout)
                         server_tools.append(item)
@@ -516,9 +908,11 @@ async def dispatch_tool_call(
     start_time = time.perf_counter()
     success = False
     err_detail = None
+    resolved_credential_scope: str | None = None
+    user_id = context.user_id if context else None
 
     try:
-        aggregated = await get_aggregated_tools(tenant_id)
+        aggregated = await get_aggregated_tools(tenant_id, user_id=user_id)
         target_tool = next(
             (t for t in aggregated if t.get("name") == tool_name or t.get("original_name") == tool_name),
             None,
@@ -532,17 +926,55 @@ async def dispatch_tool_call(
             )
 
         # 外部 MCP サーバーへの転送を試行
-        servers = await get_external_servers_with_auth(tenant_id)
+        servers = await get_external_servers_with_auth(tenant_id, user_id=user_id)
 
         target_server = None
         exec_tool_name = tool_name
-        if "__" in tool_name:
+        if target_tool and target_tool.get("server_id"):
+            for s in servers:
+                if s.get("id") == target_tool["server_id"]:
+                    target_server = s
+                    exec_tool_name = target_tool.get("original_name") or tool_name
+                    break
+
+        if not target_server and "__" in tool_name:
             prefix, _, orig = tool_name.partition("__")
             for s in servers:
                 if s.get("slug") == prefix or s.get("id") == prefix or to_server_slug(s.get("name", "")) == prefix:
                     target_server = s
                     exec_tool_name = orig
                     break
+
+        if target_server:
+            resolved_credential_scope = target_server.get("credential_scope", "tenant")
+            # ツール単位スコープの厳格検証 (キャッシュ未取得時でも tool_scopes を強制)
+            ts_map = target_server.get("tool_scopes") or {}
+            extra_scopes = ts_map.get(exec_tool_name) or ts_map.get(tool_name) or []
+            if extra_scopes and not check_scope_authorized(scopes, extra_scopes):
+                raise HTTPException(
+                    status_code=http_status.HTTP_403_FORBIDDEN,
+                    detail=f"Access forbidden: Insufficient tool scope for '{tool_name}'. Required: {extra_scopes}, Provided: {scopes or []}",
+                )
+
+            # credential_scope='user' の厳格検証 (共有トークンへの暗黙フォールバック禁止)
+            if resolved_credential_scope == CredentialScope.USER:
+                if not user_id:
+                    raise HTTPException(
+                        status_code=http_status.HTTP_401_UNAUTHORIZED,
+                        detail="Unauthorized: Missing X-User-ID header for user-scoped MCP server",
+                    )
+                if not target_server.get("user_connected"):
+                    auth_flow = "oauth" if target_server.get("auth_type") == "oauth2" else "manual_token"
+                    raise HTTPException(
+                        status_code=http_status.HTTP_401_UNAUTHORIZED,
+                        detail={
+                            "error_code": "user_auth_required",
+                            "message": f"User authentication is required for MCP server '{target_server.get('name')}'.",
+                            "server_id": target_server.get("id"),
+                            "server_name": target_server.get("name"),
+                            "auth_flow": auth_flow,
+                        },
+                    )
 
         # P-6: タイムアウトの優先決定 (ツール個別 > サーバー個別 > 全体設定)
         tool_timeout = target_tool.get("timeout_seconds") if target_tool else None
@@ -584,7 +1016,7 @@ async def dispatch_tool_call(
                             detail=f"Target MCP URL blocked by runtime SSRF validation: {exc}",
                         ) from exc
 
-                headers = _build_forward_headers(target_server.get("headers", {}))
+                headers = _build_mcp_headers(_build_forward_headers(target_server.get("headers", {})))
                 try:
                     rpc_body = {
                         "jsonrpc": "2.0",
@@ -594,7 +1026,7 @@ async def dispatch_tool_call(
                     }
                     resp = await client.post(target_url, headers=headers, json=rpc_body)
                     if resp.status_code == 200:
-                        payload = resp.json()
+                        payload = _parse_mcp_response(resp)
                         if isinstance(payload, dict):
                             if "error" in payload:
                                 raise HTTPException(
@@ -618,8 +1050,10 @@ async def dispatch_tool_call(
                         detail=f"Failed to communicate with external MCP server '{target_server.get('name')}': {exc}",
                     ) from exc
 
-            # 2-B. 汎用フォールバック
+            # 2-B. 汎用フォールバック (credential_scope='user' で未連携のサーバーはスキップ)
             for s in servers:
+                if s.get("credential_scope") == CredentialScope.USER and (not user_id or not s.get("user_connected")):
+                    continue
                 srv_scopes = s.get("scopes", [])
                 if not check_scope_authorized(scopes, srv_scopes):
                     continue
@@ -633,7 +1067,7 @@ async def dispatch_tool_call(
                     else:
                         continue
 
-                headers = _build_forward_headers(s.get("headers", {}))
+                headers = _build_mcp_headers(_build_forward_headers(s.get("headers", {})))
                 try:
                     rpc_body = {
                         "jsonrpc": "2.0",
@@ -643,7 +1077,7 @@ async def dispatch_tool_call(
                     }
                     resp = await client.post(fallback_url, headers=headers, json=rpc_body)
                     if resp.status_code == 200:
-                        payload = resp.json()
+                        payload = _parse_mcp_response(resp)
                         if isinstance(payload, dict) and "result" in payload and "error" not in payload:
                             success = True
                             return payload["result"]
@@ -666,4 +1100,5 @@ async def dispatch_tool_call(
             success=success,
             context=ctx,
             error_message=err_detail,
+            credential_scope=resolved_credential_scope,
         )

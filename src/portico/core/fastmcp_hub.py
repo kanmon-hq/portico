@@ -39,6 +39,7 @@ def get_current_mcp_context() -> tuple[str, list[str] | None, RequestContext]:
     )
 
     tenant_id = DEFAULT_TENANT_ID
+    user_id: str | None = None
     scopes: list[str] | None = None
     key_id: str | None = None
     key_prefix: str | None = None
@@ -52,19 +53,30 @@ def get_current_mcp_context() -> tuple[str, list[str] | None, RequestContext]:
             gw_secret = req.headers.get("x-gateway-secret") or req.headers.get("authorization")
             h_tenant = req.headers.get("x-tenant-id")
             q_tenant = req.query_params.get("tenant_id")
+            h_user = req.headers.get("x-user-id")
+            q_user = req.query_params.get("user_id")
 
-            # テナントコンフリクトの検証 (Fail-Fast)
+            # テナント・ユーザーコンフリクトの検証 (Fail-Fast)
             if h_tenant and q_tenant and h_tenant.strip() != q_tenant.strip():
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Tenant ID conflict: Header X-Tenant-ID does not match query tenant_id",
                 )
+            if h_user and q_user and h_user.strip() != q_user.strip():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="User ID conflict: Header X-User-ID does not match query user_id",
+                )
 
-            # テナント ID の解決
+            # テナント ID・ユーザー ID の解決
             if h_tenant:
                 tenant_id = h_tenant.strip()
             elif q_tenant:
                 tenant_id = q_tenant.strip()
+            if h_user and h_user.strip():
+                user_id = h_user.strip()
+            elif q_user and q_user.strip():
+                user_id = q_user.strip()
 
             # Tollgate キー情報
             key_id = req.headers.get("x-key-id")
@@ -94,6 +106,7 @@ def get_current_mcp_context() -> tuple[str, list[str] | None, RequestContext]:
 
     context = RequestContext(
         tenant_id=tenant_id,
+        user_id=user_id,
         key_id=key_id,
         key_prefix=key_prefix,
         service_id=service_id,
@@ -111,8 +124,8 @@ async def dynamic_list_tools() -> list[mcp.types.Tool]:
         get_aggregated_tools,
     )
 
-    tenant_id, scopes, _ = get_current_mcp_context()
-    tools_dicts = await get_aggregated_tools(tenant_id)
+    tenant_id, scopes, req_ctx = get_current_mcp_context()
+    tools_dicts = await get_aggregated_tools(tenant_id, user_id=req_ctx.user_id)
     if scopes is not None:
         tools_dicts = [t for t in tools_dicts if check_scope_authorized(scopes, t.get("scopes", []))]
 

@@ -31,6 +31,9 @@ INTERNAL_API_KEY_PREVIOUS = os.getenv("INTERNAL_API_KEY_PREVIOUS")
 ALLOWED_PRIVATE_NETWORKS: list[str] = [n.strip() for n in os.getenv("ALLOWED_PRIVATE_NETWORKS", "").split(",") if n.strip()]
 ALLOWED_PRIVATE_HOSTS: list[str] = [h.strip().lower() for h in os.getenv("ALLOWED_PRIVATE_HOSTS", "").split(",") if h.strip()]
 
+# ── OAuth コールバック URI 許可リスト (B-1 フロー向け) ────────────────────
+ALLOWED_OAUTH_REDIRECT_URIS: list[str] = [u.strip() for u in os.getenv("ALLOWED_OAUTH_REDIRECT_URIS", "").split(",") if u.strip()]
+
 # ── KMS 封筒暗号化設定 (P-1) ───────────────────────────────────────────
 KMS_KEY_ID = os.getenv("KMS_KEY_ID")
 KMS_ENDPOINT_URL = os.getenv("KMS_ENDPOINT_URL")

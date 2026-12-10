@@ -46,6 +46,9 @@ class SQLiteServerRepository(BaseServerRepository):
                 auth_type TEXT NOT NULL DEFAULT 'none',
                 encrypted_auth_config TEXT,
                 scopes TEXT DEFAULT '[]',
+                credential_scope TEXT NOT NULL DEFAULT 'tenant',
+                tool_scopes TEXT DEFAULT '{}',
+                oauth_discovery INTEGER NOT NULL DEFAULT 0,
                 timeout_seconds REAL,
                 expires_at TEXT,
                 created_at TEXT NOT NULL,
@@ -57,9 +60,32 @@ class SQLiteServerRepository(BaseServerRepository):
             CREATE UNIQUE INDEX IF NOT EXISTS uq_portico_custom_servers_tenant_url
             ON portico_custom_servers (tenant_id, url);
         """)
+        await self._db.execute("""
+            CREATE TABLE IF NOT EXISTS portico_user_credentials (
+                tenant_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                server_id TEXT NOT NULL,
+                auth_type TEXT NOT NULL DEFAULT 'none',
+                encrypted_auth_config TEXT NOT NULL,
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, user_id, server_id)
+            );
+        """)
+        await self._db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_portico_user_credentials_server
+            ON portico_user_credentials (tenant_id, server_id);
+        """)
 
         # 既存 DB のためのカラム追加マイグレーション
-        for col, col_type in (("timeout_seconds", "REAL"), ("expires_at", "TEXT")):
+        for col, col_type in (
+            ("timeout_seconds", "REAL"),
+            ("expires_at", "TEXT"),
+            ("credential_scope", "TEXT NOT NULL DEFAULT 'tenant'"),
+            ("tool_scopes", "TEXT DEFAULT '{}'"),
+            ("oauth_discovery", "INTEGER NOT NULL DEFAULT 0"),
+        ):
             with contextlib.suppress(Exception):
                 await self._db.execute(f"ALTER TABLE portico_custom_servers ADD COLUMN {col} {col_type};")
 
@@ -83,13 +109,25 @@ class SQLiteServerRepository(BaseServerRepository):
                 d["scopes"] = json.loads(scopes_raw)
             except Exception:
                 d["scopes"] = [s.strip() for s in scopes_raw.split(",") if s.strip()]
+        tool_scopes_raw = d.get("tool_scopes")
+        if isinstance(tool_scopes_raw, str):
+            try:
+                parsed_ts = json.loads(tool_scopes_raw)
+                d["tool_scopes"] = parsed_ts if isinstance(parsed_ts, dict) else {}
+            except Exception:
+                d["tool_scopes"] = {}
+        elif tool_scopes_raw is None:
+            d["tool_scopes"] = {}
+        d["credential_scope"] = d.get("credential_scope") or "tenant"
+        d["oauth_discovery"] = bool(d.get("oauth_discovery", 0))
         return d
 
     async def list_servers(self, tenant_id: str) -> list[dict[str, Any]]:
         conn = await self._get_conn()
         async with conn.execute(
             """
-            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, timeout_seconds, expires_at, created_at, updated_at
+            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes,
+                   credential_scope, tool_scopes, oauth_discovery, timeout_seconds, expires_at, created_at, updated_at
             FROM portico_custom_servers
             WHERE tenant_id = ?
             ORDER BY created_at ASC;
@@ -103,7 +141,8 @@ class SQLiteServerRepository(BaseServerRepository):
         conn = await self._get_conn()
         async with conn.execute(
             """
-            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, timeout_seconds, expires_at, created_at, updated_at
+            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes,
+                   credential_scope, tool_scopes, oauth_discovery, timeout_seconds, expires_at, created_at, updated_at
             FROM portico_custom_servers
             WHERE tenant_id = ? AND id = ?;
             """,
@@ -117,11 +156,13 @@ class SQLiteServerRepository(BaseServerRepository):
     async def create_server(self, tenant_id: str, server_data: dict[str, Any]) -> dict[str, Any]:
         conn = await self._get_conn()
         scopes_json = json.dumps(server_data.get("scopes", []))
+        tool_scopes_json = json.dumps(server_data.get("tool_scopes", {}))
         await conn.execute(
             """
             INSERT INTO portico_custom_servers (
-                id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes, timeout_seconds, expires_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes,
+                credential_scope, tool_scopes, oauth_discovery, timeout_seconds, expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 server_data["id"],
@@ -132,6 +173,9 @@ class SQLiteServerRepository(BaseServerRepository):
                 server_data.get("auth_type", "none"),
                 server_data.get("encrypted_auth_config"),
                 scopes_json,
+                server_data.get("credential_scope", "tenant"),
+                tool_scopes_json,
+                1 if server_data.get("oauth_discovery") else 0,
                 server_data.get("timeout_seconds"),
                 server_data.get("expires_at"),
                 server_data["created_at"],
@@ -146,9 +190,12 @@ class SQLiteServerRepository(BaseServerRepository):
         fields = []
         values = []
         for k, v in update_data.items():
-            if k == "scopes":
-                fields.append("scopes = ?")
+            if k in ("scopes", "tool_scopes"):
+                fields.append(f"{k} = ?")
                 values.append(json.dumps(v))
+            elif k == "oauth_discovery":
+                fields.append("oauth_discovery = ?")
+                values.append(1 if v else 0)
             else:
                 fields.append(f"{k} = ?")
                 values.append(v)
@@ -164,9 +211,102 @@ class SQLiteServerRepository(BaseServerRepository):
 
     async def delete_server(self, tenant_id: str, server_id: str) -> bool:
         conn = await self._get_conn()
+        await conn.execute(
+            "DELETE FROM portico_user_credentials WHERE tenant_id = ? AND server_id = ?;",
+            (tenant_id, server_id),
+        )
         async with conn.execute(
             "DELETE FROM portico_custom_servers WHERE tenant_id = ? AND id = ?;",
             (tenant_id, server_id),
         ) as cursor:
             await conn.commit()
             return cursor.rowcount > 0
+
+    async def get_user_credential(self, tenant_id: str, user_id: str, server_id: str) -> dict[str, Any] | None:
+        conn = await self._get_conn()
+        async with conn.execute(
+            """
+            SELECT tenant_id, user_id, server_id, auth_type, encrypted_auth_config, expires_at, created_at, updated_at
+            FROM portico_user_credentials
+            WHERE tenant_id = ? AND user_id = ? AND server_id = ?;
+            """,
+            (tenant_id, user_id, server_id),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def list_user_credentials(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
+        conn = await self._get_conn()
+        async with conn.execute(
+            """
+            SELECT tenant_id, user_id, server_id, auth_type, encrypted_auth_config, expires_at, created_at, updated_at
+            FROM portico_user_credentials
+            WHERE tenant_id = ? AND user_id = ?
+            ORDER BY updated_at DESC;
+            """,
+            (tenant_id, user_id),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    async def upsert_user_credential(
+        self,
+        tenant_id: str,
+        user_id: str,
+        server_id: str,
+        credential_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        conn = await self._get_conn()
+        existing = await self.get_user_credential(tenant_id, user_id, server_id)
+        created_at = existing["created_at"] if existing else credential_data["created_at"]
+        await conn.execute(
+            """
+            INSERT INTO portico_user_credentials (
+                tenant_id, user_id, server_id, auth_type, encrypted_auth_config, expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id, user_id, server_id) DO UPDATE SET
+                auth_type = excluded.auth_type,
+                encrypted_auth_config = excluded.encrypted_auth_config,
+                expires_at = excluded.expires_at,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                tenant_id,
+                user_id,
+                server_id,
+                credential_data.get("auth_type", "none"),
+                credential_data["encrypted_auth_config"],
+                credential_data.get("expires_at"),
+                created_at,
+                credential_data["updated_at"],
+            ),
+        )
+        await conn.commit()
+        return await self.get_user_credential(tenant_id, user_id, server_id) or credential_data
+
+    async def delete_user_credential(self, tenant_id: str, user_id: str, server_id: str) -> bool:
+        conn = await self._get_conn()
+        async with conn.execute(
+            "DELETE FROM portico_user_credentials WHERE tenant_id = ? AND user_id = ? AND server_id = ?;",
+            (tenant_id, user_id, server_id),
+        ) as cursor:
+            await conn.commit()
+            return cursor.rowcount > 0
+
+    async def delete_user_credentials_for_server(self, tenant_id: str, server_id: str) -> int:
+        conn = await self._get_conn()
+        async with conn.execute(
+            "DELETE FROM portico_user_credentials WHERE tenant_id = ? AND server_id = ?;",
+            (tenant_id, server_id),
+        ) as cursor:
+            await conn.commit()
+            return cursor.rowcount
+
+    async def delete_user_credentials_for_user(self, tenant_id: str, user_id: str) -> int:
+        conn = await self._get_conn()
+        async with conn.execute(
+            "DELETE FROM portico_user_credentials WHERE tenant_id = ? AND user_id = ?;",
+            (tenant_id, user_id),
+        ) as cursor:
+            await conn.commit()
+            return cursor.rowcount

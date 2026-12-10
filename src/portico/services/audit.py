@@ -22,6 +22,7 @@ def log_tool_execution(
     context: RequestContext | None = None,
     error_message: str | None = None,
     extra: dict[str, Any] | None = None,
+    credential_scope: str | None = None,
 ) -> dict[str, Any]:
     """
     ツール実行イベントの構造化監査ログを出力する。
@@ -33,6 +34,8 @@ def log_tool_execution(
         "duration_ms": round(duration_ms, 2),
         "success": success,
         "tenant_id": context.tenant_id if context else "unknown",
+        "user_id": context.user_id if context else None,
+        "credential_scope": credential_scope,
         "key_id": context.key_id if context else None,
         "key_prefix": context.key_prefix if context else None,
         "service_id": context.service_id if context else None,

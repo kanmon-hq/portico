@@ -85,7 +85,7 @@ def validate_mcp_url(
         except ValueError:
             continue
 
-        if getattr(ip, "ipv4_mapped", None):
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
             ip_str = str(ip)
 

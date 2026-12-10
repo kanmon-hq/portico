@@ -14,6 +14,7 @@ class RequestContext(BaseModel):
     """
 
     tenant_id: str = Field(description="対象テナントID")
+    user_id: str | None = Field(default=None, description="エンドユーザーID (X-User-ID)")
     key_id: str | None = Field(default=None, description="Tollgate APIキーの一意ID (X-Key-ID)")
     key_prefix: str | None = Field(default=None, description="Tollgate APIキーのプレフィックス (X-Key-Prefix)")
     service_id: str | None = Field(default=None, description="Tollgate サービスID (X-Service-ID)")
