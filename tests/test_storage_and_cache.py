@@ -128,11 +128,12 @@ async def test_dynamodb_repository_crud():
     assert fetched["name"] == "Dynamo Server"
     assert "tools:execute" in fetched["scopes"]
 
-    # 3. List
+    # 3. List / 4. Update / 5. Delete (boto3 未導入のデフォルト CI 環境でも通るよう sys.modules をモック)
     mock_boto3 = MagicMock()
     mock_conditions = MagicMock()
     mock_boto3.dynamodb.conditions = mock_conditions
     mock_conditions.Key = MagicMock()
+    mock_conditions.Attr = MagicMock()
 
     with patch.dict(
         "sys.modules",
@@ -147,14 +148,15 @@ async def test_dynamodb_repository_crud():
         assert len(servers) == 1
         assert servers[0]["id"] == "srv-dyn-1"
 
-    # 4. Update
-    updated = await repo.update_server(tenant_id, "srv-dyn-1", {"name": "Updated Dynamo"})
-    assert updated is not None
+        # 4. Update
+        updated = await repo.update_server(tenant_id, "srv-dyn-1", {"name": "Updated Dynamo"})
+        assert updated is not None
 
-    # 5. Delete
-    deleted = await repo.delete_server(tenant_id, "srv-dyn-1")
-    assert deleted is True
-    mock_table.delete_item.assert_called_once()
+        # 5. Delete
+        mock_table.scan.return_value = {"Items": []}
+        deleted = await repo.delete_server(tenant_id, "srv-dyn-1")
+        assert deleted is True
+        mock_table.delete_item.assert_called_once()
 
     # 6. Init storage (table auto-creation flow)
     mock_table.table_status = "ACTIVE"

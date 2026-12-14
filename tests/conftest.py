@@ -4,6 +4,8 @@ Pytest configuration and shared fixtures for portico tests.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import sys
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -33,6 +35,9 @@ def reset_storage_and_cache(monkeypatch):
     monkeypatch.setattr("portico.cache.factory._cache_instance", cache)
     yield
     cache._cache.clear()
+    if repo._db is not None:
+        with contextlib.suppress(Exception):
+            asyncio.run(repo.close())
 
 
 @pytest.fixture(autouse=True)
