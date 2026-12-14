@@ -10,6 +10,7 @@ P-8: リクエストID・冪等キー・ワークフローIDのヘッダー透�
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import logging
 import re
@@ -17,6 +18,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 from fastapi import HTTPException
@@ -39,13 +41,64 @@ from portico.services.crypto import (
     decrypt_auth_config,
     encrypt_auth_config,
 )
-from portico.services.url_validator import validate_mcp_url
+from portico.services.url_validator import validate_mcp_url_async
 from portico.storage.factory import get_server_repository
 
 logger = logging.getLogger(__name__)
 
 _MCP_ACCEPT_HEADER = "application/json, text/event-stream"
 _MCP_USER_AGENT = "portico-mcp-gateway/1.0"
+
+# イベントループごとに共有する httpx.AsyncClient (コネクションプール / Keep-Alive 再利用)
+_http_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+_httpcore_backend_patched = False
+
+
+def _ensure_httpcore_async_backend_cached() -> None:
+    """sniffio 未導入環境で httpcore が毎リクエスト import sniffio に失敗してディスク探索するのを防ぐ。"""
+    global _httpcore_backend_patched
+    if _httpcore_backend_patched:
+        return
+    _httpcore_backend_patched = True
+    if importlib.util.find_spec("sniffio") is not None:
+        return
+    try:
+        import httpcore._backends.auto as _hc_auto
+        import httpcore._synchronization as _hc_sync
+
+        def _cached_asyncio_library() -> str:
+            return "asyncio"
+
+        _hc_sync.current_async_library = _cached_asyncio_library
+        _hc_auto.current_async_library = _cached_asyncio_library
+    except Exception:
+        pass
+
+
+def get_shared_http_client() -> httpx.AsyncClient:
+    """現在のイベントループに紐づく共有 httpx.AsyncClient を取得する。"""
+    _ensure_httpcore_async_backend_cached()
+    loop = asyncio.get_running_loop()
+    client = _http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            limits=httpx.Limits(
+                max_connections=200,
+                max_keepalive_connections=100,
+                keepalive_expiry=60.0,
+            ),
+            timeout=EXTERNAL_MCP_TIMEOUT_SECONDS,
+        )
+        _http_clients[loop] = client
+    return client
+
+
+async def close_shared_http_client() -> None:
+    """現在のイベントループに紐づく共有 httpx.AsyncClient をクローズする。"""
+    loop = asyncio.get_running_loop()
+    client = _http_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 def _build_mcp_headers(base_headers: dict[str, str] | None = None) -> dict[str, str]:
@@ -107,13 +160,15 @@ def _parse_mcp_response(resp: httpx.Response) -> dict[str, Any] | None:
 
 
 async def invalidate_tool_cache(tenant_id: str | None = None, user_id: str | None = None) -> None:
-    """ツール・サーバー定義キャッシュを無効化する。tenant_id 未指定時は全パージ。"""
+    """ツール・サーバー定義・暗号化済みレコードキャッシュを無効化する。tenant_id 未指定時は全パージ。"""
     cache = get_cache_service()
     if tenant_id:
         if user_id:
             await cache.delete(f"tools:{tenant_id}:{user_id}")
+            await cache.delete(f"user_creds:{tenant_id}:{user_id}")
         await cache.delete(f"tools:{tenant_id}")
         await cache.delete(f"servers:{tenant_id}")
+        await cache.delete(f"raw_servers:{tenant_id}")
     else:
         await cache.clear()
 
@@ -283,7 +338,7 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
     # 接続確認テスト (MCP JSON-RPC 2.0 tools/list によるプローブ)
     normalized_url = data.url.rstrip("/")
     try:
-        validate_mcp_url(normalized_url, allow_local=ALLOW_LOCAL_MCP_SERVERS)
+        await validate_mcp_url_async(normalized_url, allow_local=ALLOW_LOCAL_MCP_SERVERS)
     except ValueError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_400_BAD_REQUEST,
@@ -291,14 +346,14 @@ async def add_external_server(data: ServerCreateRequest, tenant_id: str) -> dict
         ) from exc
 
     probe_ok = False
-    async with httpx.AsyncClient(timeout=3.0) as client:
-        try:
-            rpc_req = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-            resp = await client.post(normalized_url, headers=_build_mcp_headers(auth_headers), json=rpc_req)
-            if resp.status_code in (200, 401, 403):
-                probe_ok = True
-        except Exception:
-            probe_ok = False
+    client = get_shared_http_client()
+    try:
+        rpc_req = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+        resp = await client.post(normalized_url, headers=_build_mcp_headers(auth_headers), json=rpc_req, timeout=3.0)
+        if resp.status_code in (200, 401, 403):
+            probe_ok = True
+    except Exception:
+        probe_ok = False
 
     status = "active" if probe_ok else "connected"
 
@@ -621,50 +676,127 @@ async def _refresh_oauth_token_if_needed(
         if client_secret:
             data["client_secret"] = client_secret
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(token_url, data=data)
-            if resp.status_code == 200:
-                tok_data = resp.json()
-                new_token = tok_data.get("access_token")
-                new_refresh = tok_data.get("refresh_token") or refresh_token
-                expires_in = tok_data.get("expires_in", 3600)
+        client = get_shared_http_client()
+        resp = await client.post(token_url, data=data, timeout=10.0)
+        if resp.status_code == 200:
+            tok_data = resp.json()
+            new_token = tok_data.get("access_token")
+            new_refresh = tok_data.get("refresh_token") or refresh_token
+            expires_in = tok_data.get("expires_in", 3600)
 
-                new_exp = datetime.fromtimestamp(time.time() + float(expires_in), UTC).isoformat()
-                auth_cfg["access_token"] = new_token
-                auth_cfg["oauth_refresh_token"] = new_refresh
-                auth_cfg["expires_at"] = new_exp
-                headers["Authorization"] = f"Bearer {new_token}"
-                auth_cfg["headers"] = headers
+            new_exp = datetime.fromtimestamp(time.time() + float(expires_in), UTC).isoformat()
+            auth_cfg["access_token"] = new_token
+            auth_cfg["oauth_refresh_token"] = new_refresh
+            auth_cfg["expires_at"] = new_exp
+            headers["Authorization"] = f"Bearer {new_token}"
+            auth_cfg["headers"] = headers
 
-                # 暗号化してストレージ書き戻し (user_id 指定時は user_credentials へ保存)
-                repo = get_server_repository()
-                if user_id:
-                    new_enc = encrypt_auth_config(auth_cfg, tenant_id=tenant_id, user_id=user_id)
-                    now_iso = datetime.now(UTC).isoformat()
-                    await repo.upsert_user_credential(
-                        tenant_id=tenant_id,
-                        user_id=user_id,
-                        server_id=server["id"],
-                        credential_data={
-                            "auth_type": "oauth2",
-                            "encrypted_auth_config": new_enc,
-                            "expires_at": new_exp,
-                            "created_at": now_iso,
-                            "updated_at": now_iso,
-                        },
-                    )
-                else:
-                    new_enc = encrypt_auth_config(auth_cfg, tenant_id=tenant_id)
-                    await repo.update_server(
-                        tenant_id,
-                        server["id"],
-                        {"encrypted_auth_config": new_enc, "expires_at": new_exp},
-                    )
-                logger.info("✅ OAuth token refreshed successfully for server %s", server.get("id"))
+            # 暗号化してストレージ書き戻し (user_id 指定時は user_credentials へ保存)
+            repo = get_server_repository()
+            cache = get_cache_service()
+            if user_id:
+                new_enc = encrypt_auth_config(auth_cfg, tenant_id=tenant_id, user_id=user_id)
+                now_iso = datetime.now(UTC).isoformat()
+                await repo.upsert_user_credential(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    server_id=server["id"],
+                    credential_data={
+                        "auth_type": "oauth2",
+                        "encrypted_auth_config": new_enc,
+                        "expires_at": new_exp,
+                        "created_at": now_iso,
+                        "updated_at": now_iso,
+                    },
+                )
+                await cache.delete(f"user_creds:{tenant_id}:{user_id}")
+            else:
+                new_enc = encrypt_auth_config(auth_cfg, tenant_id=tenant_id)
+                await repo.update_server(
+                    tenant_id,
+                    server["id"],
+                    {"encrypted_auth_config": new_enc, "expires_at": new_exp},
+                )
+                await cache.delete(f"raw_servers:{tenant_id}")
+            logger.info("✅ OAuth token refreshed successfully for server %s", server.get("id"))
     except Exception as exc:
         logger.warning("Failed to refresh OAuth token for server %s: %s", server.get("id"), exc)
 
     return headers
+
+
+async def _get_raw_servers_cached(tenant_id: str) -> list[dict[str, Any]]:
+    """
+    テナントの暗号化済み生サーバーレコードをキャッシュ経由で取得する。
+    平文トークンは一切キャッシュに保存せず、DB の暗号化済みレコードのみ保持する。
+    """
+    cache = get_cache_service()
+    cache_key = f"raw_servers:{tenant_id}"
+    cached = await cache.get(cache_key)
+    if cached is not None and isinstance(cached, list):
+        return cached
+
+    repo = get_server_repository()
+    raw_servers = await repo.list_servers(tenant_id)
+    await cache.set(cache_key, raw_servers)
+    return raw_servers
+
+
+async def _get_user_credentials_cached(tenant_id: str, user_id: str) -> list[dict[str, Any]]:
+    """
+    ユーザーの暗号化済み資格情報レコードをキャッシュ経由で取得する。
+    平文トークンは一切キャッシュに保存しない。
+    """
+    cache = get_cache_service()
+    cache_key = f"user_creds:{tenant_id}:{user_id}"
+    cached = await cache.get(cache_key)
+    if cached is not None and isinstance(cached, list):
+        return cached
+
+    repo = get_server_repository()
+    creds = await repo.list_user_credentials(tenant_id, user_id)
+    await cache.set(cache_key, creds)
+    return creds
+
+
+async def _build_server_with_auth(
+    r: dict[str, Any],
+    tenant_id: str,
+    user_id: str | None = None,
+    user_cred_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """単一サーバーレコードの認証設定を復号し、ディスパッチ用の辞書を構築する。"""
+    cred_scope = r.get("credential_scope", "tenant")
+    user_connected: bool | None = None
+    if cred_scope == CredentialScope.USER:
+        cred = user_cred_map.get(r["id"]) if (user_id and user_cred_map is not None) else None
+        if cred and user_id:
+            auth_cfg = decrypt_auth_config(cred.get("encrypted_auth_config"), tenant_id=tenant_id, user_id=user_id)
+            headers = await _refresh_oauth_token_if_needed(r, auth_cfg, tenant_id, user_id=user_id)
+            user_connected = bool(headers)
+        else:
+            headers = {}
+            user_connected = False
+    else:
+        auth_cfg = decrypt_auth_config(r.get("encrypted_auth_config"), tenant_id=tenant_id)
+        headers = await _refresh_oauth_token_if_needed(r, auth_cfg, tenant_id)
+
+    s_name = r.get("name") or "External"
+    timeout_val = r.get("timeout_seconds")
+    return {
+        "id": r["id"],
+        "url": r["url"],
+        "headers": headers,
+        "name": s_name,
+        "slug": to_server_slug(s_name),
+        "auth_type": r.get("auth_type", "none"),
+        "credential_scope": cred_scope,
+        "user_connected": user_connected,
+        "scopes": _parse_scopes(r.get("scopes")),
+        "tool_scopes": _parse_tool_scopes(r.get("tool_scopes")),
+        "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
+        "expires_at": r.get("expires_at"),
+    }
 
 
 async def get_external_servers_with_auth(tenant_id: str, user_id: str | None = None) -> list[dict[str, Any]]:
@@ -672,48 +804,15 @@ async def get_external_servers_with_auth(tenant_id: str, user_id: str | None = N
     テナントの全外部 MCP サーバーの URL と復号された認証ヘッダー、スコープ、識別情報のリストを取得する。
     credential_scope='user' のサーバーは (tenant_id, user_id) の個別資格情報のみを使用し、共有トークンへフォールバックしない。
     """
-    repo = get_server_repository()
-    raw_servers = await repo.list_servers(tenant_id)
+    raw_servers = await _get_raw_servers_cached(tenant_id)
     user_cred_map: dict[str, dict[str, Any]] = {}
-    if user_id:
-        for cred in await repo.list_user_credentials(tenant_id, user_id):
+    if user_id and any(r.get("credential_scope") == CredentialScope.USER for r in raw_servers):
+        for cred in await _get_user_credentials_cached(tenant_id, user_id):
             user_cred_map[cred["server_id"]] = cred
 
     results = []
     for r in raw_servers:
-        cred_scope = r.get("credential_scope", "tenant")
-        user_connected: bool | None = None
-        if cred_scope == CredentialScope.USER:
-            cred = user_cred_map.get(r["id"]) if user_id else None
-            if cred and user_id:
-                auth_cfg = decrypt_auth_config(cred.get("encrypted_auth_config"), tenant_id=tenant_id, user_id=user_id)
-                headers = await _refresh_oauth_token_if_needed(r, auth_cfg, tenant_id, user_id=user_id)
-                user_connected = bool(headers)
-            else:
-                headers = {}
-                user_connected = False
-        else:
-            auth_cfg = decrypt_auth_config(r.get("encrypted_auth_config"), tenant_id=tenant_id)
-            headers = await _refresh_oauth_token_if_needed(r, auth_cfg, tenant_id)
-
-        s_name = r.get("name") or "External"
-        timeout_val = r.get("timeout_seconds")
-        results.append(
-            {
-                "id": r["id"],
-                "url": r["url"],
-                "headers": headers,
-                "name": s_name,
-                "slug": to_server_slug(s_name),
-                "auth_type": r.get("auth_type", "none"),
-                "credential_scope": cred_scope,
-                "user_connected": user_connected,
-                "scopes": _parse_scopes(r.get("scopes")),
-                "tool_scopes": _parse_tool_scopes(r.get("tool_scopes")),
-                "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
-                "expires_at": r.get("expires_at"),
-            }
-        )
+        results.append(await _build_server_with_auth(r, tenant_id, user_id=user_id, user_cred_map=user_cred_map))
     return results
 
 
@@ -788,7 +887,7 @@ async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False, user
 
         # 実行時動的 SSRF / DNS Rebinding 再検証
         try:
-            validate_mcp_url(normalized, allow_local=ALLOW_LOCAL_MCP_SERVERS)
+            await validate_mcp_url_async(normalized, allow_local=ALLOW_LOCAL_MCP_SERVERS)
         except Exception as exc:
             if (MOCK_EXTERNAL_APIS or ENVIRONMENT != "production") and "Could not resolve hostname" in str(exc):
                 logger.debug("DNS resolution bypassed for %s in dev/mock mode: %s", normalized, exc)
@@ -862,9 +961,9 @@ async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False, user
             logger.warning("Failed to fetch tools via MCP JSON-RPC from %s (%s): %s", server_name, normalized, exc)
         return []
 
-    async with httpx.AsyncClient(timeout=EXTERNAL_MCP_TIMEOUT_SECONDS) as client:
-        tasks = [_fetch_from_single_server(s, client) for s in servers]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+    client = get_shared_http_client()
+    tasks = [_fetch_from_single_server(s, client) for s in servers]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
 
     all_tools: list[dict[str, Any]] = []
     for res in results:
@@ -925,25 +1024,33 @@ async def dispatch_tool_call(
                 detail=f"Access forbidden: Insufficient scope for tool '{tool_name}'. Required: {required_scopes}, Provided: {scopes or []}",
             )
 
-        # 外部 MCP サーバーへの転送を試行
-        servers = await get_external_servers_with_auth(tenant_id, user_id=user_id)
+        # 外部 MCP サーバーの特定 (暗号化済みレコードをキャッシュ経由で取得し、対象サーバーのみ遅延復号)
+        raw_servers = await _get_raw_servers_cached(tenant_id)
 
-        target_server = None
+        raw_target = None
         exec_tool_name = tool_name
         if target_tool and target_tool.get("server_id"):
-            for s in servers:
-                if s.get("id") == target_tool["server_id"]:
-                    target_server = s
+            for r in raw_servers:
+                if r.get("id") == target_tool["server_id"]:
+                    raw_target = r
                     exec_tool_name = target_tool.get("original_name") or tool_name
                     break
 
-        if not target_server and "__" in tool_name:
+        if raw_target is None and "__" in tool_name:
             prefix, _, orig = tool_name.partition("__")
-            for s in servers:
-                if s.get("slug") == prefix or s.get("id") == prefix or to_server_slug(s.get("name", "")) == prefix:
-                    target_server = s
+            for r in raw_servers:
+                r_slug = to_server_slug(r.get("name") or "External")
+                if r_slug == prefix or r.get("id") == prefix:
+                    raw_target = r
                     exec_tool_name = orig
                     break
+
+        target_server = None
+        if raw_target is not None:
+            user_cred_map: dict[str, dict[str, Any]] | None = None
+            if raw_target.get("credential_scope") == CredentialScope.USER and user_id:
+                user_cred_map = {c["server_id"]: c for c in await _get_user_credentials_cached(tenant_id, user_id)}
+            target_server = await _build_server_with_auth(raw_target, tenant_id, user_id=user_id, user_cred_map=user_cred_map)
 
         if target_server:
             resolved_credential_scope = target_server.get("credential_scope", "tenant")
@@ -993,96 +1100,97 @@ async def dispatch_tool_call(
                     forward_headers["X-Workflow-Execution-ID"] = context.workflow_execution_id
             return forward_headers
 
-        async with httpx.AsyncClient(timeout=effective_timeout) as client:
-            # 2-A. 名前空間付きツール名の場合、対象サーバーにピンポイント送信
-            if target_server:
-                srv_scopes = target_server.get("scopes", [])
-                if not check_scope_authorized(scopes, srv_scopes):
+        client = get_shared_http_client()
+        # 2-A. 名前空間付きツール名の場合、対象サーバーにピンポイント送信
+        if target_server:
+            srv_scopes = target_server.get("scopes", [])
+            if not check_scope_authorized(scopes, srv_scopes):
+                raise HTTPException(
+                    status_code=http_status.HTTP_403_FORBIDDEN,
+                    detail=f"Access forbidden: Insufficient scope for server '{target_server.get('name')}'. Required: {srv_scopes}",
+                )
+
+            # 実行時動的 SSRF / DNS Rebinding 再検証
+            target_url = target_server["url"].rstrip("/")
+            try:
+                await validate_mcp_url_async(target_url, allow_local=ALLOW_LOCAL_MCP_SERVERS)
+            except Exception as exc:
+                if (MOCK_EXTERNAL_APIS or ENVIRONMENT != "production") and "Could not resolve hostname" in str(exc):
+                    logger.debug("DNS resolution bypassed for %s in dev/mock mode: %s", target_url, exc)
+                else:
                     raise HTTPException(
                         status_code=http_status.HTTP_403_FORBIDDEN,
-                        detail=f"Access forbidden: Insufficient scope for server '{target_server.get('name')}'. Required: {srv_scopes}",
-                    )
-
-                # 実行時動的 SSRF / DNS Rebinding 再検証
-                target_url = target_server["url"].rstrip("/")
-                try:
-                    validate_mcp_url(target_url, allow_local=ALLOW_LOCAL_MCP_SERVERS)
-                except Exception as exc:
-                    if (MOCK_EXTERNAL_APIS or ENVIRONMENT != "production") and "Could not resolve hostname" in str(exc):
-                        logger.debug("DNS resolution bypassed for %s in dev/mock mode: %s", target_url, exc)
-                    else:
-                        raise HTTPException(
-                            status_code=http_status.HTTP_403_FORBIDDEN,
-                            detail=f"Target MCP URL blocked by runtime SSRF validation: {exc}",
-                        ) from exc
-
-                headers = _build_mcp_headers(_build_forward_headers(target_server.get("headers", {})))
-                try:
-                    rpc_body = {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {"name": exec_tool_name, "arguments": params},
-                    }
-                    resp = await client.post(target_url, headers=headers, json=rpc_body)
-                    if resp.status_code == 200:
-                        payload = _parse_mcp_response(resp)
-                        if isinstance(payload, dict):
-                            if "error" in payload:
-                                raise HTTPException(
-                                    status_code=http_status.HTTP_502_BAD_GATEWAY,
-                                    detail=f"External MCP server returned error: {payload['error']}",
-                                )
-                            if "result" in payload:
-                                success = True
-                                return payload["result"]
-                except httpx.TimeoutException as exc:
-                    raise HTTPException(
-                        status_code=http_status.HTTP_504_GATEWAY_TIMEOUT,
-                        detail=f"Failed to communicate with external MCP server '{target_server.get('name')}': timed out after {effective_timeout}s: {exc}",
-                    ) from exc
-                except HTTPException:
-                    raise
-                except Exception as exc:
-                    logger.warning("Failed MCP JSON-RPC call to %s: %s", target_server.get("name"), exc)
-                    raise HTTPException(
-                        status_code=http_status.HTTP_502_BAD_GATEWAY,
-                        detail=f"Failed to communicate with external MCP server '{target_server.get('name')}': {exc}",
+                        detail=f"Target MCP URL blocked by runtime SSRF validation: {exc}",
                     ) from exc
 
-            # 2-B. 汎用フォールバック (credential_scope='user' で未連携のサーバーはスキップ)
-            for s in servers:
-                if s.get("credential_scope") == CredentialScope.USER and (not user_id or not s.get("user_connected")):
-                    continue
-                srv_scopes = s.get("scopes", [])
-                if not check_scope_authorized(scopes, srv_scopes):
-                    continue
-
-                fallback_url = s["url"].rstrip("/")
-                try:
-                    validate_mcp_url(fallback_url, allow_local=ALLOW_LOCAL_MCP_SERVERS)
-                except Exception as exc:
-                    if (MOCK_EXTERNAL_APIS or ENVIRONMENT != "production") and "Could not resolve hostname" in str(exc):
-                        pass
-                    else:
-                        continue
-
-                headers = _build_mcp_headers(_build_forward_headers(s.get("headers", {})))
-                try:
-                    rpc_body = {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {"name": exec_tool_name, "arguments": params},
-                    }
-                    resp = await client.post(fallback_url, headers=headers, json=rpc_body)
-                    if resp.status_code == 200:
-                        payload = _parse_mcp_response(resp)
-                        if isinstance(payload, dict) and "result" in payload and "error" not in payload:
+            headers = _build_mcp_headers(_build_forward_headers(target_server.get("headers", {})))
+            try:
+                rpc_body = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": exec_tool_name, "arguments": params},
+                }
+                resp = await client.post(target_url, headers=headers, json=rpc_body, timeout=effective_timeout)
+                if resp.status_code == 200:
+                    payload = _parse_mcp_response(resp)
+                    if isinstance(payload, dict):
+                        if "error" in payload:
+                            raise HTTPException(
+                                status_code=http_status.HTTP_502_BAD_GATEWAY,
+                                detail=f"External MCP server returned error: {payload['error']}",
+                            )
+                        if "result" in payload:
                             success = True
                             return payload["result"]
-                except Exception:
+            except httpx.TimeoutException as exc:
+                raise HTTPException(
+                    status_code=http_status.HTTP_504_GATEWAY_TIMEOUT,
+                    detail=f"Failed to communicate with external MCP server '{target_server.get('name')}': timed out after {effective_timeout}s: {exc}",
+                ) from exc
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.warning("Failed MCP JSON-RPC call to %s: %s", target_server.get("name"), exc)
+                raise HTTPException(
+                    status_code=http_status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Failed to communicate with external MCP server '{target_server.get('name')}': {exc}",
+                ) from exc
+
+        # 2-B. 汎用フォールバック (credential_scope='user' で未連携のサーバーはスキップ)
+        fallback_servers = await get_external_servers_with_auth(tenant_id, user_id=user_id)
+        for s in fallback_servers:
+            if s.get("credential_scope") == CredentialScope.USER and (not user_id or not s.get("user_connected")):
+                continue
+            srv_scopes = s.get("scopes", [])
+            if not check_scope_authorized(scopes, srv_scopes):
+                continue
+
+            fallback_url = s["url"].rstrip("/")
+            try:
+                await validate_mcp_url_async(fallback_url, allow_local=ALLOW_LOCAL_MCP_SERVERS)
+            except Exception as exc:
+                if (MOCK_EXTERNAL_APIS or ENVIRONMENT != "production") and "Could not resolve hostname" in str(exc):
+                    pass
+                else:
                     continue
+
+            headers = _build_mcp_headers(_build_forward_headers(s.get("headers", {})))
+            try:
+                rpc_body = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": exec_tool_name, "arguments": params},
+                }
+                resp = await client.post(fallback_url, headers=headers, json=rpc_body, timeout=effective_timeout)
+                if resp.status_code == 200:
+                    payload = _parse_mcp_response(resp)
+                    if isinstance(payload, dict) and "result" in payload and "error" not in payload:
+                        success = True
+                        return payload["result"]
+            except Exception:
+                continue
 
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,

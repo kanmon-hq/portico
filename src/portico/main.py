@@ -26,6 +26,7 @@ from portico.core.config import (
 from portico.core.fastmcp_hub import gateway_mcp
 from portico.schemas.error import ErrorResponse, HTTPValidationError
 from portico.services.crypto import validate_crypto_config
+from portico.services.server_service import close_shared_http_client
 from portico.storage.factory import close_storage, init_storage
 
 load_dotenv()
@@ -46,6 +47,7 @@ async def lifespan(app: FastAPI):
     await init_storage()
     yield
     logger.info("🛑 Shutting down Portico")
+    await close_shared_http_client()
     await close_storage()
 
 

@@ -23,6 +23,7 @@ Portico is designed as a **self-hosted, cloud-agnostic alternative to Amazon Bed
 - [Security & Architecture](#security--architecture)
 - [API & MCP Endpoint Reference](#api--mcp-endpoint-reference)
 - [Configuration & Environment Variables](#configuration--environment-variables)
+- [Performance & Benchmarks](#performance--benchmarks)
 - [Development & Testing](#development--testing)
 - [Documentation & AI Agent Resources](#documentation--ai-agent-resources)
 - [License](#license)
@@ -472,6 +473,60 @@ EXTERNAL_MCP_TIMEOUT_SECONDS=5.0
 | `TOOL_CACHE_TTL_SECONDS` | — | `60` | No | TTL (seconds) for aggregated external MCP tool definitions. |
 | `MAX_SERVERS_PER_TENANT` | — | `50` | No | Maximum external MCP servers per tenant (`429` when exceeded; `<= 0` disables limit). |
 | `EXTERNAL_MCP_TIMEOUT_SECONDS` | — | `5.0` | No | Default HTTP timeout (seconds) for outbound external MCP calls (overridable per server up to `300s`). |
+
+---
+
+## Performance & Benchmarks
+
+Portico ships with a zero-dependency benchmark suite (`benchmarks/load_bench.py` for end-to-end HTTP load testing and `benchmarks/micro_bench.py` for hot-path microbenchmarks).
+
+### Reference Results
+
+**Environment**: `Python 3.14.5` / `Windows AMD64` / `AMD Ryzen 9 7950X 16-Core Processor`  
+**Configuration**: Single Uvicorn worker (`--workers 1`), `STORAGE_BACKEND=sqlite` (`:memory:`), full gateway shared-secret authentication (`INSECURE_NO_GATEWAY_AUTH=false`), scope enforcement, local AES-256-GCM envelope decryption, runtime SSRF validation, structured audit logging, and a local pure-ASGI mock downstream MCP server (`benchmarks/mock_mcp_server.py`).
+
+#### End-to-End HTTP Load Tests (`-c 50`)
+
+| Scenario | Cache | Requests | Elapsed | Throughput (RPS) | Success Rate (HTTP 200) | Latency (Min / p50 / p90 / p99 / Max) | Server RSS (Before → After) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `GET /v1/tools` (`tools_list`, `tenant`) | `memory` | `10,000` | `4.446s` | **`2,249.05 req/sec`** | **`100.00%`** (`0` errors) | `1.59ms` / `22.19ms` / `23.81ms` / `25.59ms` / `183.40ms` | `116.95 MB` → **`120.33 MB`** |
+| `POST /v1/tools/{name}/call` (`tool_call`, `tenant`) | `memory` | `5,000` | `8.872s` | **`563.56 req/sec`** | **`100.00%`** (`0` errors) | `1.34ms` / `63.47ms` / `176.62ms` / `336.62ms` / `761.30ms` | `117.16 MB` → **`124.34 MB`** |
+| `POST /v1/tools/{name}/call` (`tool_call`, `user` worst-case) | `none` | `3,000` | `11.706s` | **`256.29 req/sec`** | **`100.00%`** (`0` errors) | `5.00ms` / `176.20ms` / `287.98ms` / `449.99ms` / `677.34ms` | `117.29 MB` → **`124.58 MB`** |
+
+> [!NOTE]
+> With `CACHE_LAYER=none` (`tool_call`, `user`), every request performs two downstream MCP round-trips (`tools/list` + `tools/call`) plus SQLite queries and per-user `(tenant_id, user_id)` envelope decryption. Enabling L1 cache (`CACHE_LAYER=memory`) more than doubles full-pipeline tool call throughput (`256.29` → `563.56 req/sec`) on a single worker.
+
+#### Python Microbenchmarks (`benchmarks/micro_bench.py`)
+
+| Benchmark | Iterations | Time/op | Throughput (ops/sec) | Peak Mem/op |
+| :--- | :---: | :---: | :---: | :---: |
+| `check_scope_authorized (Exact Hit)` | `3,571,400` | **`179.4 ns/op`** | `5,573,031` | `9 B/op` |
+| `check_scope_authorized (Wildcard Hit)` | `2,764,400` | **`280.6 ns/op`** | `3,563,727` | `9 B/op` |
+| `check_scope_authorized (Miss)` | `2,300,000` | **`276.5 ns/op`** | `3,616,357` | `9 B/op` |
+| `verify_gateway_secret (Valid)` | `1,385,500` | **`479.5 ns/op`** | `2,085,666` | `10 B/op` |
+| `LocalEnvelopeEncryptor.encrypt` | `57,400` | **`9.58 µs/op`** | `104,433` | `343 B/op` |
+| `LocalEnvelopeEncryptor.decrypt` | `79,600` | **`10.19 µs/op`** | `98,147` | `150 B/op` |
+| `decrypt_auth_config (User-Scoped)` | `51,500` | **`11.64 µs/op`** | `85,909` | `659 B/op` |
+| `validate_mcp_url (IP literal)` | `84,800` | **`7.27 µs/op`** | `137,553` | `11 B/op` |
+
+### Reproduce Locally
+
+```bash
+# 1. Aggregated tool catalog load test (L1 memory cache enabled)
+uv run python benchmarks/load_bench.py --scenario tools_list --cache memory -n 10000 -c 50
+
+# 2. Full-pipeline synchronous tool execution (tenant-scoped credential, L1 cache enabled)
+uv run python benchmarks/load_bench.py --scenario tool_call --credential-scope tenant --cache memory -n 5000 -c 50
+
+# 3. Worst-case per-user credential tool execution (cache disabled)
+uv run python benchmarks/load_bench.py --scenario tool_call --credential-scope user --cache none -n 3000 -c 50
+
+# 4. Benchmark an external running Portico instance
+uv run python benchmarks/load_bench.py --url http://localhost:8001 --secret <GATEWAY_SHARED_SECRET> --tool-name <TOOL_NAME> -n 5000 -c 50
+
+# 5. Run Python hot-path microbenchmarks
+uv run python benchmarks/micro_bench.py
+```
 
 ---
 

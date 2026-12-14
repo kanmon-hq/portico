@@ -54,7 +54,7 @@ def verify_gateway_secret(secret_value: str | None) -> bool:
     return any(secrets.compare_digest(token, s) for s in valid_secrets)
 
 
-def get_request_context(
+async def get_request_context(
     x_gateway_secret: str | None = Header(None, alias="X-Gateway-Secret"),
     authorization: str | None = Header(None, alias="Authorization"),
     x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
@@ -118,14 +118,14 @@ def get_request_context(
     )
 
 
-def get_tenant_id(
+async def get_tenant_id(
     ctx: RequestContext = Depends(get_request_context),
 ) -> str:
     """リクエストコンテキストからテナントIDを解決する（後方互換性用）。"""
     return ctx.tenant_id
 
 
-def require_user_id(
+async def require_user_id(
     ctx: RequestContext = Depends(get_request_context),
 ) -> str:
     """ユーザー個別操作エンドポイントで X-User-ID の存在を必須検証する (Fail-Fast)。"""
@@ -137,7 +137,7 @@ def require_user_id(
     return ctx.user_id
 
 
-def require_internal_api_key(
+async def require_internal_api_key(
     credentials: HTTPAuthorizationCredentials | None = Depends(internal_bearer),
 ) -> str:
     """内部専用エンドポイントの Bearer トークン (INTERNAL_API_KEY, 新旧ローテーション対応) を検証する。"""
@@ -172,7 +172,7 @@ def require_internal_api_key(
     return credentials.credentials
 
 
-def get_scopes(
+async def get_scopes(
     x_scopes: str | None = Header(None, alias="X-Scopes"),
     x_scope: str | None = Header(None, alias="X-Scope"),
 ) -> list[str] | None:

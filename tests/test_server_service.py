@@ -14,9 +14,11 @@ from fastapi import HTTPException
 from portico.schemas.server import AuthType, ServerCreateRequest
 from portico.services.server_service import (
     add_external_server,
+    close_shared_http_client,
     delete_all_servers_for_tenant,
     get_aggregated_tools,
     get_external_servers_with_auth,
+    get_shared_http_client,
     list_servers_for_tenant,
     remove_external_server,
 )
@@ -280,3 +282,49 @@ class TestServerService:
                 servers_with_auth = await get_external_servers_with_auth("tenant_auth")
                 target = next(s for s in servers_with_auth if s["url"] == "https://secure.example.com")
                 assert target["headers"] == {"Authorization": "Bearer jwt-secret-abc"}
+
+    @pytest.mark.asyncio
+    async def test_shared_http_client_reuse_and_close(self):
+        """共有 httpx.AsyncClient が同一イベントループ内で再利用され、close 後に再生成されること。"""
+        c1 = get_shared_http_client()
+        c2 = get_shared_http_client()
+        assert c1 is c2
+        assert not c1.is_closed
+
+        await close_shared_http_client()
+        assert c1.is_closed
+
+        c3 = get_shared_http_client()
+        assert c3 is not c1
+        assert not c3.is_closed
+        await close_shared_http_client()
+
+    @pytest.mark.asyncio
+    async def test_raw_servers_cache_invalidation_on_mutation(self):
+        """raw_servers キャッシュが登録・削除時に無効化され、平文トークンがキャッシュされないこと。"""
+        from portico.cache.factory import get_cache_service
+
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            req = ServerCreateRequest(
+                name="Cached Auth MCP",
+                url="https://cached-auth.example.com",
+                auth_type=AuthType.BEARER,
+                auth_token="super-secret-plaintext-token",
+            )
+            with patch("httpx.AsyncClient.post", return_value=httpx.Response(200, json={"jsonrpc": "2.0", "result": {"tools": []}})):
+                created = await add_external_server(req, "tenant_raw_cache")
+
+        servers = await get_external_servers_with_auth("tenant_raw_cache")
+        assert len(servers) == 1
+        assert servers[0]["headers"]["Authorization"] == "Bearer super-secret-plaintext-token"
+
+        # キャッシュには暗号文のみ保存され、平文トークンは含まれないこと
+        cache = get_cache_service()
+        cached_raw = await cache.get("raw_servers:tenant_raw_cache")
+        assert cached_raw is not None
+        assert "super-secret-plaintext-token" not in str(cached_raw)
+
+        # 削除時に raw_servers キャッシュも無効化されること
+        await remove_external_server(created["id"], "tenant_raw_cache")
+        assert await cache.get("raw_servers:tenant_raw_cache") is None
+        assert await get_external_servers_with_auth("tenant_raw_cache") == []

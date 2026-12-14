@@ -325,14 +325,15 @@ async def test_app_lifespan():
         assert repo is not None
 
 
-def test_get_scopes_helper():
+@pytest.mark.asyncio
+async def test_get_scopes_helper():
     """get_scopes 依存性関数のパース動作検証"""
     from portico.api.deps import get_scopes
 
-    assert get_scopes(None, None) is None
-    assert get_scopes("read,write", None) == ["read", "write"]
-    assert get_scopes(None, "admin audit") == ["admin", "audit"]
-    assert get_scopes("read, read, write", None) == ["read", "write"]
+    assert await get_scopes(None, None) is None
+    assert await get_scopes("read,write", None) == ["read", "write"]
+    assert await get_scopes(None, "admin audit") == ["admin", "audit"]
+    assert await get_scopes("read, read, write", None) == ["read", "write"]
 
 
 def test_list_and_sync_tools_with_streamable_http_sse(client: TestClient):

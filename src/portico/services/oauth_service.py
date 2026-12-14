@@ -399,8 +399,9 @@ async def exchange_oauth_code(
         },
     )
 
-    # ユーザー別ツールキャッシュを無効化
+    # ユーザー別ツールキャッシュ・資格情報キャッシュを無効化
     await cache.delete(f"tools:{tenant_id}:{user_id}")
+    await cache.delete(f"user_creds:{tenant_id}:{user_id}")
     await cache.delete(f"tools:{tenant_id}")
 
     return {

@@ -5,6 +5,7 @@ IT Context Platform — SSRF (Server-Side Request Forgery) Prevention Validator
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 import socket
@@ -38,21 +39,8 @@ def _is_ip_allowed_in_networks(ip: ipaddress.IPv4Address | ipaddress.IPv6Address
     return False
 
 
-def validate_mcp_url(
-    url: str,
-    allow_local: bool = False,
-    allowed_networks: list[str] | None = None,
-    allowed_hosts: list[str] | None = None,
-) -> None:
-    """
-    指定された URL のホスト名および解決先 IP アドレスを検査する。
-
-    :param url: 検証対象の URL (e.g. "https://mcp.external.example.com/sse")
-    :param allow_local: ローカル開発環境シミュレータでのプライベート/ループバック IP 許可フラグ
-    :param allowed_networks: VPC内等の許可プライベート CIDR リスト (P-3)
-    :param allowed_hosts: 許可プライベートホスト名リスト (P-3)
-    :raises SSRFValidationError: 禁止された IP 帯またはスキーマの場合
-    """
+def _parse_and_precheck_url(url: str, allow_local: bool) -> tuple[str, str]:
+    """URL 構文・スキーム・ホスト名禁止リストを検査し、(hostname, lower_host) を返す。"""
     if not url or not isinstance(url, str):
         raise SSRFValidationError("URL cannot be empty")
 
@@ -64,22 +52,34 @@ def validate_mcp_url(
     if not hostname:
         raise SSRFValidationError("URL must include a valid hostname")
 
-    effective_networks = allowed_networks if allowed_networks is not None else ALLOWED_PRIVATE_NETWORKS
-    effective_hosts = allowed_hosts if allowed_hosts is not None else ALLOWED_PRIVATE_HOSTS
-
-    # ホスト名文字列での簡易チェック
     lower_host = hostname.lower()
     if not allow_local and lower_host in ("localhost", "127.0.0.1", "::1", "metadata.google.internal"):
         raise SSRFValidationError(f"Access to localhost/internal host '{hostname}' is strictly forbidden (SSRF)")
 
-    # DNS 解決と IP アドレスのレンジ検査
-    try:
-        addr_info = socket.getaddrinfo(hostname, None)
-    except socket.gaierror as exc:
-        raise SSRFValidationError(f"Could not resolve hostname '{hostname}': {exc}") from exc
+    return hostname, lower_host
 
-    for item in addr_info:
-        ip_str = item[4][0]
+
+def _try_parse_ip_literal(hostname: str) -> str | None:
+    """hostname が IP リテラルであれば正規化文字列を返す。ドメイン名なら None。"""
+    try:
+        ipaddress.ip_address(hostname)
+        return hostname
+    except ValueError:
+        return None
+
+
+def _validate_ip_addresses(
+    url: str,
+    lower_host: str,
+    ip_strings: list[str],
+    allow_local: bool,
+    effective_networks: list[str],
+    effective_hosts: list[str],
+) -> None:
+    """解決済み IP アドレス文字列リストを SSRF ポリシーに従って検証する。"""
+    lower_effective_hosts = [h.lower() for h in effective_hosts]
+
+    for ip_str in ip_strings:
         try:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
@@ -102,7 +102,7 @@ def validate_mcp_url(
                 raise SSRFValidationError(f"Access to loopback IP '{ip_str}' is forbidden (SSRF)")
 
             # プライベート接続の許可判定 (P-3: VPC 内ラッパー型 MCP)
-            is_host_whitelisted = lower_host in [h.lower() for h in effective_hosts]
+            is_host_whitelisted = lower_host in lower_effective_hosts
             is_net_whitelisted = _is_ip_allowed_in_networks(ip, effective_networks)
 
             if is_host_whitelisted or is_net_whitelisted:
@@ -119,3 +119,62 @@ def validate_mcp_url(
                 raise SSRFValidationError(f"Access to non-global IP '{ip_str}' is forbidden (SSRF)")
 
     logger.debug("✅ MCP URL '%s' passed SSRF validation", url)
+
+
+def validate_mcp_url(
+    url: str,
+    allow_local: bool = False,
+    allowed_networks: list[str] | None = None,
+    allowed_hosts: list[str] | None = None,
+) -> None:
+    """
+    指定された URL のホスト名および解決先 IP アドレスを検査する。
+
+    :param url: 検証対象の URL (e.g. "https://mcp.external.example.com/sse")
+    :param allow_local: ローカル開発環境シミュレータでのプライベート/ループバック IP 許可フラグ
+    :param allowed_networks: VPC内等の許可プライベート CIDR リスト (P-3)
+    :param allowed_hosts: 許可プライベートホスト名リスト (P-3)
+    :raises SSRFValidationError: 禁止された IP 帯またはスキーマの場合
+    """
+    hostname, lower_host = _parse_and_precheck_url(url, allow_local)
+    effective_networks = allowed_networks if allowed_networks is not None else ALLOWED_PRIVATE_NETWORKS
+    effective_hosts = allowed_hosts if allowed_hosts is not None else ALLOWED_PRIVATE_HOSTS
+
+    ip_literal = _try_parse_ip_literal(hostname)
+    if ip_literal is not None:
+        ip_strings = [ip_literal]
+    else:
+        try:
+            addr_info = socket.getaddrinfo(hostname, None)
+        except socket.gaierror as exc:
+            raise SSRFValidationError(f"Could not resolve hostname '{hostname}': {exc}") from exc
+        ip_strings = [str(item[4][0]) for item in addr_info]
+
+    _validate_ip_addresses(url, lower_host, ip_strings, allow_local, effective_networks, effective_hosts)
+
+
+async def validate_mcp_url_async(
+    url: str,
+    allow_local: bool = False,
+    allowed_networks: list[str] | None = None,
+    allowed_hosts: list[str] | None = None,
+) -> None:
+    """
+    validate_mcp_url の非同期版。
+    IP リテラルは即座に検証し、ドメイン名のみ asyncio.to_thread でイベントループをブロックせず DNS 解決する。
+    """
+    hostname, lower_host = _parse_and_precheck_url(url, allow_local)
+    effective_networks = allowed_networks if allowed_networks is not None else ALLOWED_PRIVATE_NETWORKS
+    effective_hosts = allowed_hosts if allowed_hosts is not None else ALLOWED_PRIVATE_HOSTS
+
+    ip_literal = _try_parse_ip_literal(hostname)
+    if ip_literal is not None:
+        ip_strings = [ip_literal]
+    else:
+        try:
+            addr_info = await asyncio.to_thread(socket.getaddrinfo, hostname, None)
+        except socket.gaierror as exc:
+            raise SSRFValidationError(f"Could not resolve hostname '{hostname}': {exc}") from exc
+        ip_strings = [str(item[4][0]) for item in addr_info]
+
+    _validate_ip_addresses(url, lower_host, ip_strings, allow_local, effective_networks, effective_hosts)

@@ -354,6 +354,60 @@ async with sse_client("http://localhost:8001/v1/sse", headers=headers) as (read,
 
 ---
 
+## パフォーマンス & ベンチマーク
+
+Portico には追加依存なしで動作する組み込みベンチマークスイート（エンドツーエンド HTTP 負荷試験 `benchmarks/load_bench.py` およびホットパス・マイクロベンチマーク `benchmarks/micro_bench.py`）が含まれています。
+
+### 参考実測結果
+
+**計測環境**: `Python 3.14.5` / `Windows AMD64` / `AMD Ryzen 9 7950X 16-Core Processor`  
+**計測条件**: 単一 Uvicorn ワーカー（`--workers 1`）、`STORAGE_BACKEND=sqlite`（`:memory:`）、共有シークレット認証有効（`INSECURE_NO_GATEWAY_AUTH=false`）、スコープ認可、ローカル AES-256-GCM 封筒暗号復号、実行時 SSRF 検証、監査ログ出力、ローカル Pure-ASGI モック外部 MCP サーバー（`benchmarks/mock_mcp_server.py`）のフルパイプライン構成。
+
+#### エンドツーエンド HTTP ロードテスト（`-c 50`）
+
+| シナリオ | キャッシュ | リクエスト数 | 総所要時間 | スループット (RPS) | 成功率 (HTTP 200) | レイテンシ (Min / p50 / p90 / p99 / Max) | サーバー RSS (Before → After) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `GET /v1/tools`（`tools_list`, `tenant`） | `memory` | `10,000` | `4.446s` | **`2,249.05 req/sec`** | **`100.00%`**（エラー `0` 件） | `1.59ms` / `22.19ms` / `23.81ms` / `25.59ms` / `183.40ms` | `116.95 MB` → **`120.33 MB`** |
+| `POST /v1/tools/{name}/call`（`tool_call`, `tenant`） | `memory` | `5,000` | `8.872s` | **`563.56 req/sec`** | **`100.00%`**（エラー `0` 件） | `1.34ms` / `63.47ms` / `176.62ms` / `336.62ms` / `761.30ms` | `117.16 MB` → **`124.34 MB`** |
+| `POST /v1/tools/{name}/call`（`tool_call`, `user` ワーストケース） | `none` | `3,000` | `11.706s` | **`256.29 req/sec`** | **`100.00%`**（エラー `0` 件） | `5.00ms` / `176.20ms` / `287.98ms` / `449.99ms` / `677.34ms` | `117.29 MB` → **`124.58 MB`** |
+
+> [!NOTE]
+> `CACHE_LAYER=none`（`tool_call`, `user`）では、リクエストごとに下流 MCP サーバーへ 2 往復（`tools/list` + `tools/call`）＋ SQLite 参照＋ユーザー単位 `(tenant_id, user_id)` 封筒暗号復号が発生します。L1 キャッシュ（`CACHE_LAYER=memory`）を有効化すると、単一ワーカーのままフルパイプラインのツール実行スループットが 2 倍以上（`256.29` → `563.56 req/sec`）に向上します。
+
+#### Python マイクロベンチマーク（`benchmarks/micro_bench.py`）
+
+| ベンチマーク | 実行回数 | 処理時間/op | スループット (ops/sec) | ピークメモリ/op |
+| :--- | :---: | :---: | :---: | :---: |
+| `check_scope_authorized (Exact Hit)` | `3,571,400` | **`179.4 ns/op`** | `5,573,031` | `9 B/op` |
+| `check_scope_authorized (Wildcard Hit)` | `2,764,400` | **`280.6 ns/op`** | `3,563,727` | `9 B/op` |
+| `check_scope_authorized (Miss)` | `2,300,000` | **`276.5 ns/op`** | `3,616,357` | `9 B/op` |
+| `verify_gateway_secret (Valid)` | `1,385,500` | **`479.5 ns/op`** | `2,085,666` | `10 B/op` |
+| `LocalEnvelopeEncryptor.encrypt` | `57,400` | **`9.58 µs/op`** | `104,433` | `343 B/op` |
+| `LocalEnvelopeEncryptor.decrypt` | `79,600` | **`10.19 µs/op`** | `98,147` | `150 B/op` |
+| `decrypt_auth_config (User-Scoped)` | `51,500` | **`11.64 µs/op`** | `85,909` | `659 B/op` |
+| `validate_mcp_url (IP literal)` | `84,800` | **`7.27 µs/op`** | `137,553` | `11 B/op` |
+
+### ローカルでの再現コマンド
+
+```bash
+# 1. ツール一覧取得ロードテスト（L1 メモリキャッシュ有効）
+uv run python benchmarks/load_bench.py --scenario tools_list --cache memory -n 10000 -c 50
+
+# 2. フルパイプライン同期ツール実行（テナント資格情報・L1 キャッシュ有効）
+uv run python benchmarks/load_bench.py --scenario tool_call --credential-scope tenant --cache memory -n 5000 -c 50
+
+# 3. ユーザー個別資格情報ツール実行（キャッシュ無効ワーストケース）
+uv run python benchmarks/load_bench.py --scenario tool_call --credential-scope user --cache none -n 3000 -c 50
+
+# 4. 起動中の外部 Portico インスタンスに対する負荷試験
+uv run python benchmarks/load_bench.py --url http://localhost:8001 --secret <GATEWAY_SHARED_SECRET> --tool-name <TOOL_NAME> -n 5000 -c 50
+
+# 5. Python ホットパス・マイクロベンチマーク
+uv run python benchmarks/micro_bench.py
+```
+
+---
+
 ## テスト実行
 
 ```bash

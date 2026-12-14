@@ -132,7 +132,8 @@ def test_metadata_ip_always_blocked():
 # ─── P-4: INTERNAL_API_KEY の無停止ローテーション ───────────────────────
 
 
-def test_internal_api_key_previous_rotation(monkeypatch):
+@pytest.mark.asyncio
+async def test_internal_api_key_previous_rotation(monkeypatch):
     """新キーおよび旧キー (INTERNAL_API_KEY_PREVIOUS) の双方が認証成功すること (P-4)。"""
     from fastapi.security import HTTPAuthorizationCredentials
 
@@ -141,16 +142,16 @@ def test_internal_api_key_previous_rotation(monkeypatch):
 
     # 新キーでの認証成功
     cred_new = HTTPAuthorizationCredentials(scheme="Bearer", credentials="new-current-key-2026")
-    assert require_internal_api_key(cred_new) == "new-current-key-2026"
+    assert await require_internal_api_key(cred_new) == "new-current-key-2026"
 
     # 旧キーでの認証成功 (無停止ローテーション)
     cred_old = HTTPAuthorizationCredentials(scheme="Bearer", credentials="old-previous-key-2025")
-    assert require_internal_api_key(cred_old) == "old-previous-key-2025"
+    assert await require_internal_api_key(cred_old) == "old-previous-key-2025"
 
     # 不正キーは 403 拒絶
     cred_bad = HTTPAuthorizationCredentials(scheme="Bearer", credentials="completely-wrong-key")
     with pytest.raises(Exception) as exc:
-        require_internal_api_key(cred_bad)
+        await require_internal_api_key(cred_bad)
     assert exc.value.status_code == 403
 
 

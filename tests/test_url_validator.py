@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from portico.schemas.server import ServerCreateRequest
-from portico.services.url_validator import SSRFValidationError, validate_mcp_url
+from portico.services.url_validator import SSRFValidationError, validate_mcp_url, validate_mcp_url_async
 
 
 class TestSSRFValidator:
@@ -119,3 +119,32 @@ class TestServerCreateRequestSchema:
         with pytest.raises(ValidationError) as exc_info:
             ServerCreateRequest(name="Malicious MCP", url="http://169.254.169.254/secret")
         assert "SSRF validation failed" in str(exc_info.value)
+
+
+class TestAsyncSSRFValidator:
+    """非同期 SSRF バリデータ (validate_mcp_url_async) の単体テスト。"""
+
+    @pytest.mark.asyncio
+    async def test_async_valid_public_domain_and_ip_literal(self):
+        with patch("socket.getaddrinfo") as mock_dns:
+            mock_dns.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+            await validate_mcp_url_async("https://example.com/mcp", allow_local=False)
+            assert mock_dns.call_count == 1
+
+        # IP リテラル高速パスは socket.getaddrinfo を呼ばずに通過
+        with patch("socket.getaddrinfo", side_effect=AssertionError("should not call DNS for IP literal")):
+            await validate_mcp_url_async("https://93.184.216.34/mcp", allow_local=False)
+
+    @pytest.mark.asyncio
+    async def test_async_blocks_metadata_private_and_dns_error(self):
+        with pytest.raises(SSRFValidationError, match="cloud metadata IP"):
+            await validate_mcp_url_async("http://169.254.169.254/latest/meta-data", allow_local=True)
+
+        with pytest.raises(SSRFValidationError, match="private network IP"):
+            await validate_mcp_url_async("http://10.0.0.1/mcp", allow_local=False)
+
+        with (
+            patch("socket.getaddrinfo", side_effect=socket.gaierror("Name or service not known")),
+            pytest.raises(SSRFValidationError, match="Could not resolve hostname"),
+        ):
+            await validate_mcp_url_async("https://nonexistent.invalid/mcp", allow_local=False)
