@@ -1,0 +1,64 @@
+# Portico
+
+> Self-hosted, multi-tenant Model Context Protocol (MCP) gateway built with Python (FastAPI + FastMCP 4) that aggregates external MCP servers behind a single authenticated endpoint with per-user OAuth 3LO delegation (OAuth 2.0 + PKCE and MCP OAuth 2.1 Discovery/DCR), cloud-agnostic partitioned storage (SQLite, DynamoDB, Firestore, Cosmos DB) + AES-256-GCM/KMS envelope encryption, SSRF protection, and Tollgate integration.
+
+Portico is a self-hosted, cloud-agnostic alternative to Amazon Bedrock AgentCore Gateway (+ Identity) for B2B SaaS products and enterprise AI platforms. It exposes aggregated external MCP tools over MCP SSE (`/v1/sse`) and synchronous REST (`/v1/tools/{tool_name}/call`), while keeping OAuth client secrets and per-user tokens isolated inside a private VPC (Pattern B-1).
+
+## Quick MCP Client Connection
+
+Claude Desktop / Cursor (`mcpServers` over SSE):
+
+```json
+{
+  "mcpServers": {
+    "portico": {
+      "url": "http://localhost:8001/v1/sse",
+      "headers": {
+        "X-Gateway-Secret": "your_gateway_shared_secret_32_chars_min",
+        "X-Tenant-ID": "tenant_acme",
+        "X-User-ID": "user_alice",
+        "X-Scopes": "drive:read"
+      }
+    }
+  }
+}
+```
+
+Synchronous REST tool execution (single HTTP round-trip, no SSE session required):
+
+```bash
+curl -X POST http://localhost:8001/v1/tools/google_drive_mcp__list_files/call \
+  -H "X-Gateway-Secret: your_gateway_shared_secret_32_chars_min" \
+  -H "X-Tenant-ID: tenant_acme" \
+  -H "X-User-ID: user_alice" \
+  -H "Content-Type: application/json" \
+  -d '{"parameters": {"folder_id": "root"}}'
+```
+
+## Core Documentation
+
+- [README (English)](https://github.com/kanmon-hq/portico/blob/main/README.md): Overview, 2-minute Quick Start, comparison vs AWS Bedrock AgentCore Gateway, security architecture, API reference, and all environment variables.
+- [AGENTS.md](https://github.com/kanmon-hq/portico/blob/main/AGENTS.md): Compact, token-efficient technical reference for coding agents and MCP client developers (transports, OAuth B-1, storage schemas, envelope encryption, SSRF rules, endpoints, and env vars).
+- [README (Japanese)](https://github.com/kanmon-hq/portico/blob/main/README.ja.md): Japanese project overview and setup guide.
+- [Security Policy](https://github.com/kanmon-hq/portico/blob/main/SECURITY.md): Vulnerability reporting process and production hardening guidance.
+- [Changelog](https://github.com/kanmon-hq/portico/blob/main/CHANGELOG.md): Release history and version notes.
+
+## Architecture & Specifications
+
+- [01. Gateway Architecture & FastMCP Hub](https://github.com/kanmon-hq/portico/blob/main/docs/01_gateway_architecture.md): FastAPI + FastMCP integration, lifecycle hooks, and interface design.
+- [02. Multi-Cloud Zero-Ops Storage & Two-Tier Cache](https://github.com/kanmon-hq/portico/blob/main/docs/02_mcp_database_schema.md): SQLite, DynamoDB, Firestore, and Cosmos DB partitioning, L1/L2 Valkey caching, and KMS envelope encryption.
+- [04. External Custom MCP Server Management & Dynamic Dispatch](https://github.com/kanmon-hq/portico/blob/main/docs/04_custom_server_dispatch.md): External MCP server registration, probing, namespacing, and Streamable HTTP dispatch.
+- [05. Per-User Authorization & OAuth B-1 Flow](https://github.com/kanmon-hq/portico/blob/main/docs/05_user_auth_and_oauth_flow.md): `credential_scope` (`tenant`/`user`), `tool_scopes`, Pattern B-1 OAuth 2.0 + MCP OAuth 2.1 Discovery/DCR, and PAT vaulting.
+- [06. Zero-Downtime Secret Rotation Runbook](https://github.com/kanmon-hq/portico/blob/main/docs/operation_secret_rotation.md): Rotating `GATEWAY_SHARED_SECRET` and `INTERNAL_API_KEY` without downtime.
+
+## Configuration & Deployment
+
+- [.env.example](https://github.com/kanmon-hq/portico/blob/main/.env.example): Annotated environment variable template.
+- [compose.yaml](https://github.com/kanmon-hq/portico/blob/main/compose.yaml): Docker Compose stack (Portico, DynamoDB Local, Valkey, optional DynamoDB Admin, Prometheus, and Grafana).
+- [Dockerfile](https://github.com/kanmon-hq/portico/blob/main/Dockerfile): Multi-stage Python 3.14 container build (`ghcr.io/kanmon-hq/portico`).
+- [pyproject.toml](https://github.com/kanmon-hq/portico/blob/main/pyproject.toml): Python dependencies, optional cloud storage extras (`dynamodb`, `firestore`, `cosmos`, `all`), Ruff, and pytest settings.
+
+## Optional
+
+- [Contributing Guide](https://github.com/kanmon-hq/portico/blob/main/CONTRIBUTING.md): Development workflow, Conventional Commits, coding standards, and PR checklist.
+- [License (MPL-2.0)](https://github.com/kanmon-hq/portico/blob/main/LICENSE): Mozilla Public License Version 2.0.

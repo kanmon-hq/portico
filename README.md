@@ -1,323 +1,110 @@
-# Portico — MCP Gateway Integration Hub
+**English** | [日本語](README.ja.md)
 
-[![Python](https://img.shields.io/badge/python-3.14+-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-009688.svg)](https://fastapi.tiangolo.com/)
-[![FastMCP](https://img.shields.io/badge/FastMCP-3.2+-green.svg)](https://github.com/PrefectHQ/fastmcp)
-[![SQLite](https://img.shields.io/badge/SQLite-3-003B57.svg?logo=sqlite)](https://www.sqlite.org/)
-[![DynamoDB](https://img.shields.io/badge/DynamoDB-AWS_Serverless-4053D6.svg?logo=amazondynamodb)](https://aws.amazon.com/dynamodb/)
-[![Valkey](https://img.shields.io/badge/Valkey-8_Distributed_Cache-FF4500.svg)](https://valkey.io/)
-[![Prometheus](https://img.shields.io/badge/Prometheus-Metrics-E6522C.svg?logo=prometheus)](https://prometheus.io/)
-[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539.svg?logo=openapiinitiative)](https://spec.openapis.org/oas/v3.1.0)
-[![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](LICENSE)
+# Portico — Multi-Tenant MCP Gateway with Per-User OAuth
 
-**Portico** は、Model Context Protocol (MCP) をベースとしたマルチテナント向け実行ゲートウェイ・統合ハブである。  
-AI Engine や MCP クライアント（Claude Desktop, Cursor, LangGraph 等）と外部ツール（SaaS、顧客・テナント独自の外部カスタム MCP サーバー等）を安全に仲介し、動的ルーティング・プロキシ実行・監査ログ記録を行う。
+[![Python 3.14+](https://img.shields.io/badge/python-3.14+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.168+-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![FastMCP 4](https://img.shields.io/badge/FastMCP-4.2+-16A34A.svg)](https://github.com/PrefectHQ/fastmcp)
+[![CI](https://github.com/kanmon-hq/portico/actions/workflows/test.yml/badge.svg)](https://github.com/kanmon-hq/portico/actions/workflows/test.yml)
+[![GHCR](https://img.shields.io/badge/Docker-ghcr.io%2Fkanmon--hq%2Fportico-2496ED.svg?logo=docker&logoColor=white)](https://github.com/kanmon-hq/portico/pkgs/container/portico)
+[![License: MPL-2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](LICENSE)
 
-前段に [**Tollgate**](https://github.com/northfieldzz/tollgate)（APIキー管理・レート制限プロキシ）を配置し、`X-Gateway-Secret` によるゲートウェイ共有シークレット認証で連携することを前提としている（姉妹プロジェクト [**Kura**](https://github.com/northfieldzz/kura) と同様の信頼モデルを採用）。
+**Portico** is a self-hosted, multi-tenant **Model Context Protocol (MCP) gateway** built with Python (**FastAPI** + **FastMCP 4**) that aggregates multiple external MCP servers behind a single authenticated endpoint (MCP SSE and synchronous REST).
+It provides **per-user OAuth 3LO delegation** (OAuth 2.0 + PKCE, MCP OAuth 2.1 Discovery with RFC 9728 / RFC 8414 / RFC 7591 DCR, and personal API key/PAT vaulting), **strict multi-tenant & per-user isolation** via cloud-agnostic partitioned storage (SQLite, AWS DynamoDB, GCP Firestore, Azure Cosmos DB) + AES-256-GCM/KMS envelope encryption + two-tier caching (L1 in-memory + L2 Valkey/Redis), **registration- and runtime-level SSRF protection**, and **Tollgate integration** for API key management and rate limiting.
+Portico is designed as a **self-hosted, cloud-agnostic alternative to Amazon Bedrock AgentCore Gateway (+ Identity)** and an **enterprise / B2B SaaS upgrade** from single-user MCP aggregators and local proxies.
 
 ---
 
-## 目次
+## Table of Contents
 
-- [主な機能](#主な機能)
-- [アーキテクチャ](#アーキテクチャ)
-- [ディレクトリ構成](#ディレクトリ構成)
-- [API エンドポイント一覧](#api-エンドポイント一覧)
-- [環境変数設定](#環境変数設定)
-- [クイックスタート](#クイックスタート)
-- [API & MCP 利用例](#api--mcp-利用例)
-- [テスト実行](#テスト実行)
-- [詳細仕様書 & ガイド](#詳細仕様書--ガイド)
-- [ライセンス](#ライセンス)
-
----
-
-## 主な機能
-
-- **MCP 標準準拠 (SSE ストリーミング)**:
-  - `/v1/sse` にて Model Context Protocol (MCP) 標準に準拠した Server-Sent Events ストリーミングを提供。
-  - ツール一覧の探索（`tools/list`）およびツール実行（`tools/call`）を MCP プロトコルで完全サポート。
-- **外部カスタム MCP サーバー管理 & 動的ルーティング**:
-  - テナントごとに独自の MCP サーバー（社内 Active Directory、オンプレミスシステム等）を動的に登録・削除・管理。
-  - 外部サーバーのツール一覧を並列フェッチし、二段キャッシュで高速返却。
-- **マルチクラウド・ゼロ運用ストレージ & 二段キャッシュ**:
-  - **マスターストア**: SQLite（ローカル・単体運用）、AWS DynamoDB、GCP Cloud Firestore、Azure Cosmos DB をサポート（クラウド非依存）。
-  - **二段キャッシュ**: プロセス内インメモリキャッシュ (L1) ＋ 分散 Valkey/Redis キャッシュ (L2) によりマイクロ秒レイテンシで応答。
-- **セキュリティ & ガバナンス (Kura / Tollgate 準拠)**:
-  - **Gateway 共有シークレット認証**: 前段ゲートウェイ（Tollgate 等）からのアクセスを `X-Gateway-Secret` の定数時間比較で相互信頼確認。
-  - **無停止シークレットローテーション**: `GATEWAY_SHARED_SECRET_PREVIOUS` による新旧シークレットの並行受付。
-  - **Fail-Fast な整合性検証**: クライアント指定テナントとプロキシ指定 `X-Tenant-ID` の不一致（コンフリクト）時は `403 Forbidden` で即座に遮断。
-  - **SSRF 防止 & 安全性検証**: 外部 MCP サーバー登録時のプライベート IP・ループバック・クラウドメタデータ IP 遮断。
-  - **内部シークレット保護**: `X-Internal-Secret` の定数時間比較（`secrets.compare_digest`）によるタイミング攻撃防御。
-  - **暗号化キー本番バリデーション**: 外部認証情報を AES-256-GCM で暗号化保管。本番環境でのキー未設定による脆弱性抑止 (Fail-Fast)。
-  - **構造化監査ログ**: ツール実行ごとの結果、実行時間、テナント情報を `portico.audit` に記録。
-- **PoC・デモ用リファレンスツール**:
-  - Slack（招待、メッセージ送信）、Google Workspace（アカウント作成、グループ追加）。
-  - `MOCK_EXTERNAL_APIS=true` により、実 API クレデンシャル不要で安全にデモ実行可能。
+- [Quick Start (< 2 Minutes)](#quick-start--2-minutes)
+- [Why Portico / Comparison](#why-portico--comparison)
+- [When to Use Portico](#when-to-use-portico)
+- [Security & Architecture](#security--architecture)
+- [API & MCP Endpoint Reference](#api--mcp-endpoint-reference)
+- [Configuration & Environment Variables](#configuration--environment-variables)
+- [Development & Testing](#development--testing)
+- [Documentation & AI Agent Resources](#documentation--ai-agent-resources)
+- [License](#license)
 
 ---
 
-## アーキテクチャ
+## Quick Start (< 2 Minutes)
 
-```mermaid
-flowchart TD
-    AI["AI Engine / MCP クライアント<br/>(Claude Desktop, Cursor, LangGraph 等)"]
-    GW["認証ゲートウェイ (Tollgate / Proxy)"]
-    
-    subgraph Portico ["Portico (MCP Gateway : 8001)"]
-        ROUTER["FastAPI Router / FastMCP Hub<br/>(X-Gateway-Secret 検証)"]
-        
-        subgraph Endpoints ["公開インターフェース"]
-            SSE["MCP SSE<br/>• /v1/sse (tools/list, tools/call)"]
-            MGMT["外部 MCP 管理 REST<br/>• GET/POST/DELETE /v1/servers"]
-        end
-        
-        subgraph CacheLayer ["二段キャッシュ層 (L1 / L2)"]
-            L1["L1: In-Memory (0.001ms)"]
-            L2["L2: Valkey / Redis (0.5ms)"]
-        end
-        
-        subgraph MasterStore ["ゼロ運用マスターストア"]
-            SQLITE["SQLite (Local/Docker)"]
-            DYNAMO["AWS DynamoDB"]
-            GCP["GCP Firestore"]
-            COSMOS["Azure Cosmos DB"]
-        end
-        
-        subgraph CoreServices ["コアサービス"]
-            DISPATCH["動的ディスパッチャー / ツール集約"]
-            AUDIT["監査ログ・SSRF バリデーター"]
-        end
-    end
-    
-    EXT_MCP["顧客・外部 MCP サーバー"]
-
-    AI -->|"リクエスト"| GW
-    GW -->|"MCP (SSE) + X-Gateway-Secret"| SSE
-    GW -.->|"管理 REST + X-Gateway-Secret"| MGMT
-    
-    SSE --> ROUTER
-    MGMT --> ROUTER
-    ROUTER --> CacheLayer
-    CacheLayer -- キャッシュミス --> MasterStore
-    CacheLayer --> CoreServices
-    
-    CoreServices -->|"プロキシ実行"| EXT_MCP
-```
-
----
-
-## ディレクトリ構成
-
-```text
-portico/
-├── compose.yaml              # Docker Compose 定義 (Portico + Valkey)
-├── Dockerfile                # マルチステージビルド Dockerfile
-├── pyproject.toml            # プロジェクト定義 & 依存関係 (Hatchling)
-├── uv.lock                   # uv ロックファイル
-├── .env.example              # 環境変数サンプル
-├── CHANGELOG.md              # 変更履歴
-├── SECURITY.md               # セキュリティポリシー
-├── CONTRIBUTING.md           # コントリビューションガイド
-├── docs/                     # 詳細仕様書
-│   ├── 01_gateway_architecture.md
-│   ├── 02_mcp_database_schema.md
-│   ├── 03_builtin_tools_implementation.md
-│   └── 04_custom_server_dispatch.md
-├── src/
-│   └── portico/
-│       ├── main.py           # FastAPI エントリポイント & ライフサイクル
-│       ├── api/              # API ルーティング & 依存性注入 (Gateway Secret / RLS)
-│       │   ├── deps.py       # Gateway 共有シークレット検証、テナント検証
-│       │   ├── router.py     # ルーター集約
-│       │   └── routes/       # 各機能エンドポイント (servers, internal, ops)
-│       ├── core/             # 設定管理、FastMCP ハブ
-│       ├── cache/            # 二段キャッシュ (L1: In-Memory, L2: Valkey)
-│       ├── storage/          # ゼロ運用ストレージ (SQLite, DynamoDB, Firestore, Cosmos DB)
-│       ├── schemas/          # Pydantic スキーマ
-│       ├── services/         # サーバー管理、ツールディスパッチ、監査ログ、暗号化
-│       └── tools/            # テスト・PoC 用リファレンスツール (Slack / Google)
-├── tests/                    # pytest 単体・統合テストスイート
-└── README.md                 # 本ドキュメント
-```
-
----
-
-## API エンドポイント一覧
-
-> [!IMPORTANT]
-> **認証モデル (Kura / Tollgate 準拠)**:
-> - **本番運用 (Gateway-Backed)**: 前段の Tollgate 等がエンドユーザーの API キー（`Authorization: Bearer <key>`）を認証・レート制限し、Portico へは共有シークレット `X-Gateway-Secret` およびテナントヘッダー（`X-Tenant-ID`, `X-Key-ID` 等）を付与して中継します。
-> - **ローカル開発 / スタンドアロン**: `INSECURE_NO_GATEWAY_AUTH=true` を設定することで、シークレット検証をバイパスして直接リクエスト可能です。
-
-### 1. MCP SSE ストリーミング (`/v1/sse`)
-| メソッド | パス | 説明 | 認証・要件 |
-|:---|:---|:---|:---|
-| `GET` | `/v1/sse` | Model Context Protocol 準拠の SSE 接続エンドポイント（ツール探索・実行） | `X-Gateway-Secret` |
-| `POST` | `/v1/messages` | MCP SSE セッション向け JSON-RPC メッセージ送信 | アクティブセッション |
-
-### 2. 外部 MCP サーバー管理 (`/v1/servers`)
-| メソッド | パス | 説明 | 認証・要件 |
-|:---|:---|:---|:---|
-| `GET` | `/v1/servers` | テナントに登録されている外部 MCP サーバー一覧取得 | `X-Gateway-Secret` |
-| `POST` | `/v1/servers` | 新規外部 MCP サーバーの登録（疎通確認プローブ & SSRF 防御検証付き） | `X-Gateway-Secret` |
-| `DELETE` | `/v1/servers/{server_id}` | 外部 MCP サーバーの登録解除 | `X-Gateway-Secret` |
-
-### 3. 内部サービス専用 API (`/v1/internal`)
-| メソッド | パス | 説明 | 認証・要件 |
-|:---|:---|:---|:---|
-| `DELETE` | `/v1/internal/tenants/{tenant_id}` | テナント削除時の外部 MCP サーバー一括削除クリーンアップ | `Authorization: Bearer <INTERNAL_API_KEY>` |
-
-### 4. 運用 & オブザーバビリティ
-| メソッド | パス | 説明 |
-|:---|:---|:---|
-| `GET` | `/livez` | **Liveness プローブ** (プロセスの死活監視、即座に 200 返却) |
-| `GET` | `/readyz` | **Readiness プローブ** (ストレージ疎通確認、受付準備完了判定) |
-| `GET` | `/healthz` | **総合ヘルスチェック** (プロセス生存 + ストレージ疎通状態) |
-| `GET` | `/metrics` | **Prometheus メトリクス** (ツール実行数、レイテンシ等) |
-| `GET` | `/openapi.json` | OpenAPI 3.1 仕様 JSON (`OPENAPI_PATH` でパス変更可) |
-
----
-
-## 環境変数設定
-
-主要な環境変数（詳細は [`.env.example`](.env.example) を参照）：
-
-### 1. 基本 & セキュリティ設定
-| 変数名 | デフォルト値 | 必須 | 説明 |
-|:---|:---|:---:|:---|
-| `ENVIRONMENT` | `development` | 任意 | 実行環境 (`development` / `production`) |
-| `GATEWAY_SHARED_SECRET` | *(未設定)* | 本番必須 | ゲートウェイ共有シークレット (32文字以上。本番環境で未設定時は起動時エラー) |
-| `GATEWAY_SHARED_SECRET_PREVIOUS` | *(未設定)* | 任意 | シークレットローテーション移行期間用の旧シークレット |
-| `GATEWAY_SECRET_HEADER` | `X-Gateway-Secret` | 任意 | シークレットを受け取るヘッダー名 |
-| `INSECURE_NO_GATEWAY_AUTH` | `false` | 任意 | `true` の場合、シークレット検証をバイパス (開発・検証専用) |
-| `INTERNAL_API_KEY` | *(未設定)* | 推奨 | 内部サービス専用 API の Bearer 認証キー (`Authorization: Bearer <INTERNAL_API_KEY>`) |
-| `SECRET_ENCRYPTION_KEY` | *(未設定時ランダム生成)* | 本番必須 | 外部サーバー認証情報の AES-256 暗号化キー。本番環境で未設定時は起動時エラー (Fail-Fast) |
-| `DEFAULT_TENANT_ID` | `tenant_default` | 任意 | テナント未指定時のフォールバックテナント ID |
-| `ALLOW_LOCAL_MCP_SERVERS` | `true` (dev) / `false` (prod) | 任意 | ローカル / プライベート IP への外部 MCP サーバー登録可否 (SSRF 防御) |
-| `MOCK_EXTERNAL_APIS` | `true` (dev) / `false` (prod) | 任意 | `true` の場合、実 SaaS を呼ばずにモック応答を返却 |
-| `LOG_LEVEL` | `INFO` | 任意 | ログ出力レベル (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
-| `ROOT_PATH` | `/gateway` | 任意 | リバースプロキシ配下運用のためのルートパス |
-| `OPENAPI_PATH` | `/openapi.json` | 任意 | OpenAPI 3.1 仕様エンドポイントパス (空文字等で無効化可) |
-| `DOCS_PATH` | *(無効)* | 任意 | Swagger UI ドキュメントパス (例: `/docs`) |
-| `REDOC_URL` | *(無効)* | 任意 | ReDoc ドキュメントパス (例: `/redoc`) |
-| `SCALAR_URL` | *(無効)* | 任意 | Scalar API Reference ドキュメントパス (例: `/scalar`) |
-
-### 2. マスターストア設定 (`STORAGE_BACKEND`)
-| 変数名 | デフォルト値 | 対象バックエンド | 説明 |
-|:---|:---|:---:|:---|
-| `STORAGE_BACKEND` | `sqlite` | 共通 | マスターストア種別 (`sqlite` / `dynamodb` / `firestore` / `cosmosdb`) |
-| `SQLITE_PATH` | `portico.db` | `sqlite` | SQLite データベースファイルパス（`:memory:` でインメモリ動作） |
-| `DYNAMODB_TABLE_NAME` | `portico_servers` | `dynamodb` | AWS DynamoDB テーブル名 |
-| `AWS_REGION` | `ap-northeast-1` | `dynamodb` | AWS リージョン |
-| `DYNAMODB_ENDPOINT` | *(未設定)* | `dynamodb` | DynamoDB Local 接続用エンドポイント URL |
-| `FIRESTORE_COLLECTION` | `portico_servers` | `firestore` | GCP Cloud Firestore コレクション名 |
-| `FIRESTORE_PROJECT_ID` | *(未設定)* | `firestore` | GCP プロジェクト ID |
-| `COSMOSDB_ENDPOINT` | *(未設定)* | `cosmosdb` | Azure Cosmos DB エンドポイント URI |
-| `COSMOSDB_KEY` | *(未設定)* | `cosmosdb` | Azure Cosmos DB プライマリキー |
-| `COSMOSDB_DATABASE` | `portico_db` | `cosmosdb` | Azure Cosmos DB データベース名 |
-| `COSMOSDB_CONTAINER` | `portico_servers` | `cosmosdb` | Azure Cosmos DB コンテナ名 |
-
-### 3. 二段キャッシュ & パフォーマンス設定
-| 変数名 | デフォルト値 | 必須 | 説明 |
-|:---|:---|:---:|:---|
-| `CACHE_LAYER` | `two_tier` / `memory` | 任意 | キャッシュ階層 (`two_tier` / `memory` / `valkey` / `none`) |
-| `VALKEY_URL` | `redis://localhost:6379/0` | 任意 | 分散キャッシュ Valkey / Redis 接続 URL (`REDIS_URL` も利用可) |
-| `CACHE_L1_TTL_SECONDS` | `30` | 任意 | L1 インメモリキャッシュ保持秒数 |
-| `CACHE_L1_MAXSIZE` | `1000` | 任意 | L1 インメモリキャッシュ最大保持エントリ数 |
-| `CACHE_L2_TTL_SECONDS` | `300` | 任意 | L2 分散キャッシュ保持秒数 |
-| `TOOL_CACHE_TTL_SECONDS` | `60` | 任意 | ツール集約定義のキャッシュ保持秒数 |
-| `MAX_SERVERS_PER_TENANT` | `50` | 任意 | テナント毎に登録可能な外部 MCP サーバー最大数 |
-| `EXTERNAL_MCP_TIMEOUT_SECONDS` | `5.0` | 任意 | 外部 MCP サーバー通信時のタイムアウト秒数 |
-
----
-
-## クイックスタート
-
-### 前提条件
-- Docker & Docker Compose
-- （ローカル実行時）Python 3.14+ および [uv](https://github.com/astral-sh/uv)
-
-### 1. Docker Compose での起動 (Valkey 二段キャッシュ付き)
+### Option A: Docker Compose (Portico + DynamoDB Local + Valkey)
 
 ```bash
-# 1. 環境変数の準備
+git clone https://github.com/kanmon-hq/portico.git
+cd portico
 cp .env.example .env
 
-# 2. コンテナ起動 (Portico + Valkey + DynamoDB Local)
+# Start Portico (:8001), Valkey (:6379), and DynamoDB Local (:8000)
 docker compose up -d --build
 
-# (任意) データベース管理画面やメトリクス監視ツールも同時に起動する場合
-# --profile database: DynamoDB Admin (http://localhost:8002)
-# --profile monitor: Prometheus (http://localhost:9090), Grafana (http://localhost:3000)
-docker compose --profile database --profile monitor up -d
+# Optional: include DynamoDB Admin (:8002) and Prometheus (:9090) + Grafana (:3000)
+# docker compose --profile database --profile monitor up -d
 
-# 3. ログ確認
-docker compose logs -f portico
-
-# 4. ヘルスチェック確認
+# Verify liveness and storage readiness
 curl -i http://localhost:8001/livez
 curl -i http://localhost:8001/readyz
 ```
 
-- **Portico ゲートウェイ**: `http://localhost:8001`
-- **OpenAPI 仕様**: `http://localhost:8001/openapi.json`
-- **DynamoDB Admin (GUI)**: `http://localhost:8002` (`--profile database` 有効時)
-- **Grafana ダッシュボード**: `http://localhost:3000` (`--profile monitor` 有効時, 認証なし Admin 自動ログイン)
-- **Prometheus**: `http://localhost:9090` (`--profile monitor` 有効時)
-
-
-### 2. ローカル環境での起動 (uv, ゼロ依存 SQLite)
+### Option B: Standalone Container (Zero-Dependency SQLite)
 
 ```bash
-# 1. 依存関係のインストール (基本: SQLite / Valkey)
+docker run -d --name portico \
+  -p 8001:8001 \
+  -e STORAGE_BACKEND=sqlite \
+  -e SQLITE_PATH=/tmp/portico.db \
+  -e CACHE_LAYER=memory \
+  -e INSECURE_NO_GATEWAY_AUTH=true \
+  -e ROOT_PATH="" \
+  ghcr.io/kanmon-hq/portico:latest
+
+curl -i http://localhost:8001/readyz
+```
+
+> [!WARNING]
+> `INSECURE_NO_GATEWAY_AUTH=true` is strictly for local development. In production, set `ENVIRONMENT=production`, `INSECURE_NO_GATEWAY_AUTH=false`, a 32+ character `GATEWAY_SHARED_SECRET`, and either `KMS_KEY_ID` or `SECRET_ENCRYPTION_KEY`.
+
+### Option C: Local Development with `uv` (Python 3.14+)
+
+```bash
 uv sync
-
-# (任意) クラウド専用 SDK の追加インストール
-# AWS DynamoDB:    pip install "portico[dynamodb]"    (uv add "portico[dynamodb]")
-# GCP Firestore:   pip install "portico[firestore]"   (uv add "portico[firestore]")
-# Azure Cosmos DB: pip install "portico[cosmos]"      (uv add "portico[cosmos]")
-# 全クラウド対応:   pip install "portico[all]"         (uv add "portico[all]")
-
-# 2. アプリケーション起動
+# Optional cloud storage extras: uv add "portico[dynamodb]" | "portico[firestore]" | "portico[cosmos]" | "portico[all]"
 uv run uvicorn portico.main:app --host 0.0.0.0 --port 8001 --reload
 ```
 
 ---
 
-## API & MCP 利用例
+### Register an External MCP Server
 
-### ① 外部 MCP サーバーの登録 (`POST /v1/servers`)
-
-外部の MCP サーバーをテナント向けに登録する。エンドポイントの生存確認（`tools/list` プローブ）と SSRF バリデーションが自動実行される。
+Register a tenant's external MCP server (with SSRF validation and an automatic `tools/list` connectivity probe). Set `credential_scope: "user"` to require per-user OAuth 3LO or PAT credentials with zero fallback to shared tenant tokens:
 
 ```bash
 curl -X POST http://localhost:8001/v1/servers \
-  -H "X-Gateway-Secret: your_gateway_shared_secret" \
-  -H "X-Tenant-ID: tenant_demo" \
+  -H "X-Gateway-Secret: your_gateway_shared_secret_32_chars_min" \
+  -H "X-Tenant-ID: tenant_acme" \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "Internal ActiveDirectory MCP",
-    "url": "https://mcp-ad.internal.example.com/sse",
-    "auth_type": "bearer",
-    "auth_token": "eyJhbGciOi...",
-    "scopes": ["admin:*", "users:read"]
+    "name": "Google Drive MCP",
+    "url": "https://mcp-drive.example.com/mcp",
+    "auth_type": "oauth2",
+    "credential_scope": "user",
+    "oauth_discovery": true,
+    "scopes": ["drive:read"],
+    "tool_scopes": {
+      "delete_file": ["drive:admin"]
+    },
+    "timeout_seconds": 15.0
   }'
 ```
 
-### ② 外部 MCP サーバー一覧の取得 (`GET /v1/servers`)
+### Connect from MCP Clients
 
-```bash
-curl -X GET http://localhost:8001/v1/servers \
-  -H "X-Gateway-Secret: your_gateway_shared_secret" \
-  -H "X-Tenant-ID: tenant_demo"
-```
+Portico exposes aggregated tools (namespaced as `{server_slug}__{tool_name}`) over **MCP SSE** (`/v1/sse`) and **synchronous REST** (`/v1/tools/{tool_name}/call`).
 
-### ③ MCP クライアント連携 (`/v1/sse`)
-
-Claude Desktop や Cursor、LangGraph の MCP 設定に追加することで、統合された全ツールへアクセス可能。
-
-#### Claude Desktop 設定例 (`claude_desktop_config.json`)
+#### Claude Desktop (`claude_desktop_config.json`)
 
 ```json
 {
@@ -325,61 +112,398 @@ Claude Desktop や Cursor、LangGraph の MCP 設定に追加することで、�
     "portico": {
       "url": "http://localhost:8001/v1/sse",
       "headers": {
-        "X-Gateway-Secret": "your_gateway_shared_secret",
-        "X-Tenant-ID": "tenant_demo"
+        "X-Gateway-Secret": "your_gateway_shared_secret_32_chars_min",
+        "X-Tenant-ID": "tenant_acme",
+        "X-User-ID": "user_alice",
+        "X-Scopes": "drive:read"
       }
     }
   }
 }
 ```
 
-#### LangGraph / Python クライアント例
+#### Cursor (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "portico": {
+      "url": "http://localhost:8001/v1/sse",
+      "headers": {
+        "X-Gateway-Secret": "your_gateway_shared_secret_32_chars_min",
+        "X-Tenant-ID": "tenant_acme",
+        "X-User-ID": "user_alice",
+        "X-Scopes": "drive:read"
+      }
+    }
+  }
+}
+```
+
+#### Python MCP SDK / LangGraph (`sse_client`)
 
 ```python
-from mcp.client.sse import sse_client
 from mcp.client.session import ClientSession
+from mcp.client.sse import sse_client
 
 headers = {
-    "X-Gateway-Secret": "your_gateway_shared_secret",
-    "X-Tenant-ID": "tenant_demo",
+    "X-Gateway-Secret": "your_gateway_shared_secret_32_chars_min",
+    "X-Tenant-ID": "tenant_acme",
+    "X-User-ID": "user_alice",
+    "X-Scopes": "drive:read",
 }
 
 async with sse_client("http://localhost:8001/v1/sse", headers=headers) as (read, write):
     async with ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
-        print(f"利用可能なツール数: {len(tools.tools)}")
+        print([t.name for t in tools.tools])
 ```
 
----
-
-## テスト実行
+#### Synchronous REST Tool Call (No SSE Session Required)
 
 ```bash
-# 全テスト実行
-uv run pytest
-
-# キャッシュを無視して詳細実行
-uv run pytest -v -o cache_dir=.pytest_cache
-
-# カバレッジレポート出力
-uv run pytest --cov=portico
+curl -X POST http://localhost:8001/v1/tools/google_drive_mcp__list_files/call \
+  -H "X-Gateway-Secret: your_gateway_shared_secret_32_chars_min" \
+  -H "X-Tenant-ID: tenant_acme" \
+  -H "X-User-ID: user_alice" \
+  -H "X-Scopes: drive:read" \
+  -H "X-Request-ID: req-01JXYZ" \
+  -H "Idempotency-Key: idem-01JXYZ" \
+  -H "Content-Type: application/json" \
+  -d '{"parameters": {"folder_id": "root"}}'
 ```
 
 ---
 
-## 詳細仕様書 & ガイド
+## Why Portico / Comparison
 
-- [01. アーキテクチャ & FastMCP ハブ仕様書 (docs/01_gateway_architecture.md)](docs/01_gateway_architecture.md)
-- [02. マルチクラウド・ゼロ運用ストレージ & 二段キャッシュ仕様書 (docs/02_mcp_database_schema.md)](docs/02_mcp_database_schema.md)
-- [03. テスト・デモ用リファレンスツール実装仕様書 (docs/03_builtin_tools_implementation.md)](docs/03_builtin_tools_implementation.md)
-- [04. 外部カスタム MCP サーバー管理 & 動的ディスパッチ仕様書 (docs/04_custom_server_dispatch.md)](docs/04_custom_server_dispatch.md)
-- [コントリビューションガイド (CONTRIBUTING.md)](CONTRIBUTING.md)
-- [セキュリティポリシー (SECURITY.md)](SECURITY.md)
-- [変更履歴 (CHANGELOG.md)](CHANGELOG.md)
+| Capability | **Portico** | **AWS Bedrock AgentCore Gateway + Identity** | **Basic MCP Aggregators / Proxies** |
+| :--- | :--- | :--- | :--- |
+| **Self-Hosted & Cloud-Agnostic** | **Yes** — Run anywhere (Docker, ECS, Kubernetes, bare metal; AWS / GCP / Azure / on-prem) | No — Managed AWS-only service (AWS lock-in) | Yes — Typically local or single-node |
+| **Multi-Tenancy Isolation** | **Strict** — Partitioned storage (`tenant_id`), `(tenant_id, user_id)` envelope encryption AAD/KMS context, isolated cache keys, Fail-Fast `403` conflict checks | Managed multi-tenant isolation inside AWS IAM/account boundaries | None or flat shared config |
+| **Per-User OAuth Delegation (3LO)** | **Yes (Pattern B-1)** — Classic OAuth 2.0 + PKCE, MCP OAuth 2.1 Discovery (RFC 9728 / RFC 8414 / RFC 7591 DCR), PAT/API key vaulting, auto token refresh | Yes — Managed AgentCore Identity (3LO & API keys) | Rarely; usually static shared tokens |
+| **SSRF & DNS Rebinding Protection** | **Built-in** — Validates registration, PATCH, runtime discovery/calls, and OAuth discovery/DCR/exchange; unconditional cloud metadata IP block + VPC allowlists | Managed within AWS network boundary | Usually none |
+| **Rate Limiting & API Key Separation** | **Clean separation** — Sits behind [Tollgate](https://github.com/kanmon-hq/tollgate) / API gateway via `X-Gateway-Secret` (constant-time + zero-downtime rotation) | AWS API Gateway / IAM / Bedrock quotas | Ad-hoc or none |
+| **Storage & Caching** | **Zero-ops multi-cloud** — SQLite, DynamoDB, Firestore, Cosmos DB + L1 In-Memory & L2 Valkey/Redis two-tier cache | AWS-managed proprietary backend | In-memory or local JSON/YAML file |
+| **Inbound Interfaces** | **Dual** — MCP SSE (`/v1/sse`) + Synchronous REST (`/v1/tools/{name}/call`, `/v1/tools/execute`) + Admin REST (`/v1/servers`) | MCP Streamable HTTP / AWS SDK | Typically stdio or SSE only |
+| **Deployment & License** | Lightweight Python 3.14 container (`ghcr.io/kanmon-hq/portico`, `amd64`/`arm64`) or `uv` wheel; **MPL-2.0** | Proprietary SaaS (usage-based AWS pricing) | Varies (MIT / Apache-2.0) |
 
 ---
 
-## ライセンス
+## When to Use Portico
 
-本プロジェクトは [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) の下で公開されています。
+**Portico is built for B2B SaaS products and internal enterprise AI platforms** where you need to safely expose external MCP tools (such as GitHub, Slack, Google Drive, Notion, or internal corporate MCP servers) to **multiple tenants and end users** while avoiding AWS vendor lock-in and keeping **tenant isolation, per-user OAuth 3LO token custody, SSRF protection, and audit logging** entirely inside your own infrastructure.
+
+Choose Portico when you need:
+- **Multi-tenant B2B SaaS AI agents**: Each customer tenant registers its own external MCP servers, and each end user within a tenant authorizes personal OAuth / PAT access without ever sharing tokens across users or tenants.
+- **Private-VPC OAuth custody (Pattern B-1)**: You want to keep your MCP gateway and all OAuth client secrets / refresh tokens inside a private VPC, using only a thin callback endpoint on your parent web app.
+- **Granular scope enforcement**: Different AI agents or user roles need server-level (`scopes`) and tool-level (`tool_scopes`, e.g., restricting `delete_file` to `drive:admin`) authorization.
+- **Cloud-agnostic zero-ops deployment**: You run on AWS (DynamoDB + KMS), GCP (Firestore), Azure (Cosmos DB), or on-prem / Docker (SQLite + Valkey) without maintaining a dedicated RDBMS cluster.
+
+*When you may not need Portico*: If you are a single developer connecting local `stdio` MCP servers directly to Claude Desktop or Cursor on your laptop, a simple local MCP client configuration is sufficient.
+
+---
+
+## Security & Architecture
+
+```mermaid
+flowchart LR
+    CLIENT["MCP Client / AI Agent / Parent B2B App<br/>(Claude Desktop, Cursor, LangGraph, Web App)"]
+    TG["Tollgate / API Gateway<br/>(API Key Auth, Rate Limiting, Header Injection)"]
+
+    subgraph Portico["Portico (Private VPC :8001 — FastAPI + FastMCP 4)"]
+        AUTH["Gateway Auth & Context<br/>• X-Gateway-Secret (constant-time + rotation)<br/>• Fail-Fast 403 on Tenant/User Conflict<br/>• Server & Tool Scope Enforcement"]
+
+        subgraph API["Inbound Interfaces"]
+            SSE["MCP SSE<br/>GET /v1/sse<br/>POST /v1/messages"]
+            REST["Sync Tool REST<br/>GET /v1/tools<br/>POST /v1/tools/{name}/call"]
+            MGMT["Server & OAuth B-1 API<br/>/v1/servers<br/>/oauth/authorize & /exchange<br/>/user-credentials"]
+        end
+
+        SSRF["SSRF & DNS Rebinding Validator<br/>(Registration, PATCH, Runtime, OAuth)"]
+        CRYPTO["Envelope Encryption (AES-256-GCM)<br/>AWS KMS or Local HMAC-SHA256 KEK<br/>Context: tenant_id + user_id"]
+        CACHE["Two-Tier Cache<br/>L1 In-Memory + L2 Valkey/Redis<br/>(servers, tools, OAuth state)"]
+        STORE["Zero-Ops Master Store<br/>SQLite | DynamoDB | Firestore | Cosmos DB"]
+        AUDIT["Structured Audit Logger<br/>(portico.audit JSON)"]
+    end
+
+    EXT["External MCP Servers<br/>(JSON-RPC 2.0 Streamable HTTP)"]
+    IDP["External IdP / MCP Auth Server<br/>(OAuth 2.0 / OAuth 2.1 Discovery + DCR)"]
+
+    CLIENT -->|"API Key / Session"| TG
+    TG -->|"X-Gateway-Secret, X-Tenant-ID,<br/>X-User-ID, X-Scopes, X-Request-ID"| AUTH
+    AUTH --> SSE
+    AUTH --> REST
+    AUTH --> MGMT
+
+    SSE --> CACHE
+    REST --> CACHE
+    MGMT --> CACHE
+    CACHE -->|"Miss"| STORE
+    MGMT --> CRYPTO
+    SSE --> SSRF
+    REST --> SSRF
+    MGMT --> SSRF
+    SSRF -->|"Streamable HTTP POST<br/>(JSON / SSE + Mcp-Session-Id)"| EXT
+    MGMT -->|"Discovery / DCR / Token Exchange"| IDP
+    REST --> AUDIT
+    SSE --> AUDIT
+```
+
+### 1. Per-User OAuth Delegation (Pattern B-1) & Token Management
+
+Portico does not store user accounts or RBAC tables; instead, it trusts the verified `X-Tenant-ID`, `X-User-ID`, and `X-Scopes` headers injected by your parent service or Tollgate, and takes full custody of external credentials:
+
+- **Two credential scopes (`credential_scope`)**:
+  - `"tenant"` (default): Shared credentials encrypted under `{"tenant_id": "<tid>", "purpose": "mcp_auth"}`.
+  - `"user"`: Strict per-user credentials encrypted under `{"tenant_id": "<tid>", "user_id": "<uid>", "purpose": "mcp_user_auth"}`. **Zero fallback** to tenant credentials: missing `X-User-ID` or unlinked user returns `401 Unauthorized` with structured `error_code: "user_auth_required"` (`server_id`, `server_name`, `auth_flow`: `"oauth"` | `"manual_token"`).
+- **Three per-user authentication flows**:
+  1. **Manual PAT / API Key / Custom Headers**: `PUT /v1/servers/{server_id}/user-credentials`.
+  2. **Classic OAuth 2.0 (+ PKCE `S256`)**: Admin configures `oauth_authorize_url`, `oauth_token_url`, `oauth_client_id`, `oauth_client_secret`, and `oauth_scopes` on the server.
+  3. **MCP Standard OAuth 2.1 Discovery (+ PKCE `S256` + RFC 7591 DCR)**: Enable `oauth_discovery: true` (or omit OAuth URLs). Portico discovers endpoints via RFC 9728 Protected Resource Metadata (probing `WWW-Authenticate` `resource_metadata` and path-aware `.well-known/oauth-protected-resource`) → RFC 8414 Authorization Server Metadata (`.well-known/oauth-authorization-server` / `openid-configuration`) → optional RFC 7591 Dynamic Client Registration (DCR).
+- **Pattern B-1 (Private VPC Custody)**: Portico never needs to be exposed to the public internet. Your parent app calls `POST /v1/servers/{id}/oauth/authorize`, redirects the user to `authorize_url`, receives the callback `code` & `state`, and forwards them to `POST /v1/servers/{id}/oauth/exchange`.
+- **OAuth Hardening**:
+  - 256-bit cryptographic `state` (`secrets.token_urlsafe(32)`) stored in cache with a **600-second TTL** and **one-time consumption** (read + immediate delete to prevent replay).
+  - Strict `(tenant_id, user_id, server_id)` binding check on exchange — any mismatch returns **`403 Forbidden`** (CSRF / session mix-up prevention).
+  - Optional `ALLOWED_OAUTH_REDIRECT_URIS` allowlist returns **`403 Forbidden`** for unlisted callback URIs.
+  - **Automatic OAuth2 token refresh**: Tokens expiring within **5 minutes (300 seconds)** are automatically refreshed via `refresh_token` and re-encrypted back to storage.
+
+### 2. Multi-Tenant Data & Cryptographic Isolation
+
+Portico achieves defense-in-depth isolation without requiring an RDBMS cluster:
+
+- **Partitioned Cloud-Agnostic Storage (`STORAGE_BACKEND`)**:
+  - **SQLite** (`aiosqlite`): `portico_custom_servers` with `PRIMARY KEY (tenant_id, id)` and `portico_user_credentials` with `PRIMARY KEY (tenant_id, user_id, server_id)`.
+  - **AWS DynamoDB**: Single-table design with `PK = TENANT#<tenant_id>`, `SK = SERVER#<server_id>` and `PK = TENANT#<tenant_id>#USER#<user_id>`, `SK = CRED#<server_id>` (auto-created with `PAY_PER_REQUEST` if missing).
+  - **GCP Cloud Firestore**: `portico_servers` (doc ID `{tenant_id}_{server_id}`) and `{collection}_user_credentials` (doc ID `{tenant_id}__{user_id}__{server_id}`).
+  - **Azure Cosmos DB**: Container partitioned by `/tenant_id` (`doc_type = "user_credential"` for user records).
+- **Cryptographic Envelope Encryption (`src/portico/services/crypto.py`)**:
+  - Every credential payload is encrypted with a per-record 256-bit DEK using **AES-256-GCM**, using either **AWS KMS** (`enc:v2:kms:...` with `EncryptionContext`) or **Local Envelope Encryption** (`enc:v2:local:...` deriving a KEK via HMAC-SHA256 over `SECRET_ENCRYPTION_KEY` + context JSON).
+  - Because `tenant_id` (and `user_id` for user credentials) are cryptographically bound into the encryption context, credentials cannot be decrypted under another tenant or user context even if records were ever mixed at rest.
+  - Fail-Fast startup check: In `ENVIRONMENT=production`, startup aborts if neither `KMS_KEY_ID` nor a non-default `SECRET_ENCRYPTION_KEY` is configured.
+- **Cache Key Isolation & Fail-Fast Conflict Checks**:
+  - Cache keys are strictly scoped: `servers:{tenant_id}`, `tools:{tenant_id}`, `tools:{tenant_id}:{user_id}`, `oauth_state:{state}`.
+  - If both header (`X-Tenant-ID` / `X-User-ID`) and query parameter (`tenant_id` / `user_id`) are present and differ, Portico immediately rejects the request with **`403 Forbidden`** (Fail-Fast anti-spoofing).
+
+### 3. SSRF & DNS Rebinding Protection
+
+Every outbound URL is validated by `validate_mcp_url()` (`src/portico/services/url_validator.py`) across **all** entry points: server registration (`POST /v1/servers`), server update (`PATCH /v1/servers/{id}`), runtime tool discovery (`tools/list`), runtime tool execution (`tools/call`, mitigating DNS rebinding), and OAuth Discovery / DCR / token exchange:
+
+- Only `http` and `https` schemes are permitted.
+- **Cloud metadata IPs (`169.254.169.254`, `100.100.100.200`) are unconditionally blocked**, even when `ALLOW_LOCAL_MCP_SERVERS=true` or VPC allowlists are configured.
+- Hostnames are resolved via `socket.getaddrinfo`, IPv4-mapped IPv6 addresses are unwrapped, and when `ALLOW_LOCAL_MCP_SERVERS=false` (default in `production`), `localhost`, `127.0.0.1`, `::1`, `metadata.google.internal`, unspecified (`0.0.0.0`, `::`), loopback, private (RFC 1918 / ULA), link-local, multicast, reserved, and non-global IPs are rejected.
+- Internal VPC MCP servers can be explicitly allowlisted via `ALLOWED_PRIVATE_NETWORKS` (CIDRs) and `ALLOWED_PRIVATE_HOSTS` (hostnames).
+
+### 4. Tollgate Integration & Governance
+
+Portico separates **edge API key management & rate limiting** (handled by [Tollgate](https://github.com/kanmon-hq/tollgate) or your API gateway) from **MCP tool routing & credential custody**:
+
+- **Shared Secret Auth & Zero-Downtime Rotation**: Requests are authenticated via `X-Gateway-Secret` (or `Authorization: Bearer <secret>`) using constant-time comparison (`secrets.compare_digest`). `GATEWAY_SHARED_SECRET_PREVIOUS` accepts the previous secret during rotation windows. In `production`, `GATEWAY_SHARED_SECRET` must be at least 32 characters (Fail-Fast startup check).
+- **Proxy Context & Scope Enforcement**: Consumes `X-Tenant-ID`, `X-User-ID`, `X-Key-ID`, `X-Key-Prefix`, `X-Service-ID`, and `X-Scopes` (or `X-Scope`). Enforces both server-level `scopes` and per-tool `tool_scopes` with wildcard matching (`*`, `admin`, `prefix:*`).
+- **End-to-End Tracing & Audit Logging**: Propagates `X-Request-ID`, `Idempotency-Key` (or `X-Idempotency-Key`), and `X-Workflow-Execution-ID` (or `X-Workflow-Run-ID`) to downstream external MCP servers and records structured JSON `AUDIT_EVENT` entries to `portico.audit` for every tool execution.
+
+---
+
+## API & MCP Endpoint Reference
+
+| Category | Method | Path | Auth | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| **MCP SSE** | `GET` | `/v1/sse` | `X-Gateway-Secret` | MCP Server-Sent Events stream (`tools/list`, `tools/call`) |
+| **MCP SSE** | `POST` | `/v1/messages` | Active SSE session | JSON-RPC message endpoint for active MCP SSE sessions |
+| **Sync Tools** | `GET` | `/v1/tools` | `X-Gateway-Secret` | List aggregated tools (filtered by `X-Scopes`, scoped to tenant/user) |
+| **Sync Tools** | `POST` | `/v1/tools/sync` | `X-Gateway-Secret` | Invalidate tool cache and force refresh from external MCP servers |
+| **Sync Tools** | `POST` | `/v1/tools/{tool_name}/call` | `X-Gateway-Secret` | Execute a tool synchronously in a single HTTP round-trip |
+| **Sync Tools** | `POST` | `/v1/tools/execute` | `X-Gateway-Secret` | Generic synchronous tool execution (`{"tool_name", "parameters"}`) |
+| **Servers** | `GET` | `/v1/servers` | `X-Gateway-Secret` | List registered external MCP servers (includes `user_connected` if `X-User-ID` set) |
+| **Servers** | `POST` | `/v1/servers` | `X-Gateway-Secret` | Register an external MCP server (SSRF check + `tools/list` probe) |
+| **Servers** | `PATCH` | `/v1/servers/{server_id}` | `X-Gateway-Secret` | Partially update server config (`scopes`, `tool_scopes`, OAuth, timeout, etc.) |
+| **Servers** | `DELETE` | `/v1/servers/{server_id}` | `X-Gateway-Secret` | Delete server and cascade-delete associated user credentials |
+| **Servers** | `GET` | `/v1/servers/credentials/expirations` | `X-Gateway-Secret` | List credential expiration metadata (no secret values returned) |
+| **User Auth** | `PUT` | `/v1/servers/{server_id}/user-credentials` | `X-Gateway-Secret` + `X-User-ID` | Store/update encrypted per-user API key, PAT, or custom headers |
+| **User Auth** | `GET` | `/v1/servers/{server_id}/user-credentials/status` | `X-Gateway-Secret` + `X-User-ID` | Check per-user connection status and expiration (no secrets returned) |
+| **User Auth** | `DELETE` | `/v1/servers/{server_id}/user-credentials` | `X-Gateway-Secret` + `X-User-ID` | Disconnect / delete per-user credentials for a server |
+| **OAuth B-1** | `POST` | `/v1/servers/{server_id}/oauth/authorize` | `X-Gateway-Secret` + `X-User-ID` | Generate OAuth `authorize_url` + one-time `state` (PKCE `S256` + Discovery/DCR) |
+| **OAuth B-1** | `POST` | `/v1/servers/{server_id}/oauth/exchange` | `X-Gateway-Secret` + `X-User-ID` | Validate `state`, exchange `code` for tokens, and store encrypted user credentials |
+| **Internal** | `DELETE` | `/v1/internal/tenants/{tenant_id}` | `Bearer <INTERNAL_API_KEY>` | Delete all external MCP servers and credentials for a tenant |
+| **Internal** | `DELETE` | `/v1/internal/tenants/{tenant_id}/users/{user_id}` | `Bearer <INTERNAL_API_KEY>` | Delete all per-user credentials for a departing user |
+| **Ops** | `GET` | `/livez` | None | Liveness probe (`{"status": "ok"}`) |
+| **Ops** | `GET` | `/readyz` | None | Readiness probe (pings active storage backend; `503` if unavailable) |
+| **Ops** | `GET` | `/healthz` | None | Basic health status (`status`, `service`, `mock`) |
+| **Ops** | `GET` | `/metrics` | None | Prometheus text metrics (`portico_up`, `portico_ready`) |
+| **Ops** | `GET` | `/openapi.json` | None | OpenAPI 3.1 schema (configurable via `OPENAPI_PATH`; optional `/docs`, `/redoc`, `/scalar`) |
+
+---
+
+## Configuration & Environment Variables
+
+Portico is configured **exclusively via environment variables** (loaded from the process environment or a `.env` file via `python-dotenv`; there is no separate YAML/JSON application config file).
+
+### Full `.env` Production Sample
+
+```dotenv
+# ── Core & HTTP ───────────────────────────────────────────────────────
+ENVIRONMENT=production
+LOG_LEVEL=INFO
+ROOT_PATH=
+OPENAPI_PATH=/openapi.json
+# DOCS_PATH=/docs
+# REDOC_URL=/redoc
+# SCALAR_URL=/scalar
+
+# ── Gateway & Internal Auth ───────────────────────────────────────────
+INSECURE_NO_GATEWAY_AUTH=false
+GATEWAY_SHARED_SECRET="replace-with-at-least-32-char-random-secret-from-openssl-rand-hex-32"
+# GATEWAY_SHARED_SECRET_PREVIOUS=""
+GATEWAY_SECRET_HEADER=X-Gateway-Secret
+DEFAULT_TENANT_ID=tenant_default
+INTERNAL_API_KEY="replace-with-internal-bearer-key-for-cleanup-endpoints"
+# INTERNAL_API_KEY_PREVIOUS=""
+
+# ── Encryption (AWS KMS or Local Envelope Encryption) ─────────────────
+CRYPTO_PROVIDER=auto
+# Option 1: AWS KMS Envelope Encryption
+# KMS_KEY_ID=arn:aws:kms:ap-northeast-1:123456789012:key/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+# KMS_ENDPOINT_URL=
+# Option 2: Local Envelope Encryption (required in production if KMS_KEY_ID is unset)
+SECRET_ENCRYPTION_KEY="replace-with-strong-32-byte-master-encryption-secret"
+
+# ── SSRF & OAuth Security ─────────────────────────────────────────────
+ALLOW_LOCAL_MCP_SERVERS=false
+ALLOWED_PRIVATE_NETWORKS=10.0.0.0/8
+ALLOWED_PRIVATE_HOSTS=internal-mcp.corp.local
+ALLOWED_OAUTH_REDIRECT_URIS=https://app.example.com/oauth/callback
+MOCK_EXTERNAL_APIS=false
+
+# ── Master Storage Backend (sqlite | dynamodb | firestore | cosmosdb) ─
+STORAGE_BACKEND=dynamodb
+DYNAMODB_TABLE_NAME=portico_servers
+AWS_REGION=ap-northeast-1
+# DYNAMODB_ENDPOINT=http://dynamodb-local:8000
+# SQLITE_PATH=portico.db
+# FIRESTORE_COLLECTION=portico_servers
+# FIRESTORE_PROJECT_ID=my-gcp-project
+# COSMOSDB_ENDPOINT=https://my-cosmos.documents.azure.com:443/
+# COSMOSDB_KEY=my-cosmos-primary-key
+# COSMOSDB_DATABASE=portico_db
+# COSMOSDB_CONTAINER=portico_servers
+
+# ── Two-Tier Cache & Runtime Limits ───────────────────────────────────
+CACHE_LAYER=two_tier
+VALKEY_URL=redis://valkey:6379/0
+CACHE_L1_TTL_SECONDS=30
+CACHE_L1_MAXSIZE=1000
+CACHE_L2_TTL_SECONDS=300
+TOOL_CACHE_TTL_SECONDS=60
+MAX_SERVERS_PER_TENANT=50
+EXTERNAL_MCP_TIMEOUT_SECONDS=5.0
+```
+
+### Complete Environment Variables Reference
+
+#### 1. Core & Documentation Endpoints
+
+| Variable | Alias | Default | Required | Description |
+| :--- | :--- | :--- | :---: | :--- |
+| `ENVIRONMENT` | `ENV` | `development` | No | Runtime environment (`development` or `production`). Controls Fail-Fast security checks and defaults. |
+| `LOG_LEVEL` | — | `INFO` | No | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+| `ROOT_PATH` | — | `/gateway` | No | ASGI `root_path` when deployed behind a reverse proxy (`compose.yaml` sets `""`). |
+| `OPENAPI_PATH` | — | `/openapi.json` | No | OpenAPI 3.1 JSON path. Set to `""`, `none`, `false`, or `null` to disable. |
+| `DOCS_PATH` | — | *(disabled)* | No | Swagger UI path (e.g., `/docs`). |
+| `REDOC_URL` | — | *(disabled)* | No | ReDoc UI path (e.g., `/redoc`). |
+| `SCALAR_URL` | `SCALAR_DOCS_URL` | *(disabled)* | No | Scalar API Reference UI path (e.g., `/scalar`). Requires `OPENAPI_PATH`. |
+
+#### 2. Gateway & Internal Authentication
+
+| Variable | Alias | Default | Required | Description |
+| :--- | :--- | :--- | :---: | :--- |
+| `GATEWAY_SHARED_SECRET` | — | *(unset)* | **Prod** | Shared secret verified against `X-Gateway-Secret` or `Authorization: Bearer`. Must be ≥ 32 chars in `production` (Fail-Fast). |
+| `GATEWAY_SHARED_SECRET_PREVIOUS` | — | *(unset)* | No | Previous shared secret accepted concurrently during zero-downtime secret rotation. |
+| `GATEWAY_SECRET_HEADER` | — | `X-Gateway-Secret` | No | Header name reported in auth error messages (`X-Gateway-Secret` and `Authorization` are inspected). |
+| `INSECURE_NO_GATEWAY_AUTH` | — | `false` | No | Bypass shared secret verification (`true`/`1`/`yes`). Local development only. |
+| `DEFAULT_TENANT_ID` | — | `tenant_default` | No | Fallback tenant ID when neither `X-Tenant-ID` nor `tenant_id` query param is provided. |
+| `INTERNAL_API_KEY` | — | *(unset)* | Recommended | Bearer token protecting `/v1/internal/*`. When unset, internal cleanup endpoints return `401`. |
+| `INTERNAL_API_KEY_PREVIOUS` | — | *(unset)* | No | Previous internal API key accepted during rotation. |
+
+#### 3. Encryption & KMS
+
+| Variable | Alias | Default | Required | Description |
+| :--- | :--- | :--- | :---: | :--- |
+| `CRYPTO_PROVIDER` | — | `auto` | No | Envelope encryption provider: `auto` (uses KMS if `KMS_KEY_ID` is set, else `local`), `kms`, or `local`. |
+| `SECRET_ENCRYPTION_KEY` | — | *(dev salt)* | **Prod*** | Master secret for local HMAC-SHA256 KEK + AES-256-GCM envelope encryption. Required in `production` if `KMS_KEY_ID` is unset (Fail-Fast). |
+| `KMS_KEY_ID` | — | *(unset)* | **Prod*** | AWS KMS Key ID or ARN for `KMSEnvelopeEncryptor` (`GenerateDataKey` / `Decrypt` with `EncryptionContext`). |
+| `KMS_ENDPOINT_URL` | — | *(unset)* | No | Custom AWS KMS endpoint URL (e.g., LocalStack). |
+
+#### 4. SSRF & OAuth Security
+
+| Variable | Alias | Default | Required | Description |
+| :--- | :--- | :--- | :---: | :--- |
+| `ALLOW_LOCAL_MCP_SERVERS` | — | `true` (dev) / `false` (prod) | No | Allow localhost/private IPs in SSRF validation. Cloud metadata IPs (`169.254.169.254`, `100.100.100.200`) remain blocked regardless. |
+| `ALLOWED_PRIVATE_NETWORKS` | — | `""` | No | Comma-separated CIDR ranges (e.g., `10.0.0.0/8,172.16.0.0/12`) allowlisted for VPC-internal MCP servers. |
+| `ALLOWED_PRIVATE_HOSTS` | — | `""` | No | Comma-separated hostnames (case-insensitive) allowlisted for VPC-internal MCP servers. |
+| `ALLOWED_OAUTH_REDIRECT_URIS` | — | `""` | Recommended | Comma-separated strict allowlist of permitted OAuth `redirect_uri` values. Unlisted URIs return `403`. |
+| `MOCK_EXTERNAL_APIS` | — | `true` (dev) / `false` (prod) | No | Exposed in `/healthz` (`mock`) and relaxes unresolvable-hostname DNS errors in non-prod/mock mode. |
+
+#### 5. Master Storage Backends (`STORAGE_BACKEND`)
+
+| Variable | Alias | Default | Backend | Description |
+| :--- | :--- | :--- | :---: | :--- |
+| `STORAGE_BACKEND` | — | `sqlite` | All | Master store selector: `sqlite`, `dynamodb`, `firestore`, or `cosmosdb`. |
+| `SQLITE_PATH` | — | `portico.db` | `sqlite` | SQLite database file path (use `:memory:` for in-memory mode). |
+| `DYNAMODB_TABLE_NAME` | — | `portico_servers` | `dynamodb` | DynamoDB single-table name (auto-created if missing). |
+| `AWS_REGION` | `AWS_DEFAULT_REGION` | `ap-northeast-1` | `dynamodb` / KMS | AWS region for DynamoDB and AWS KMS clients. |
+| `DYNAMODB_ENDPOINT` | `AWS_ENDPOINT_URL` | *(unset)* | `dynamodb` | Custom DynamoDB endpoint URL (e.g., `http://dynamodb-local:8000`). |
+| `FIRESTORE_COLLECTION` | — | `portico_servers` | `firestore` | Firestore servers collection (user credentials use `{FIRESTORE_COLLECTION}_user_credentials`). |
+| `FIRESTORE_PROJECT_ID` | — | *(unset)* | `firestore` | GCP project ID for Firestore client. |
+| `COSMOSDB_ENDPOINT` | — | *(unset)* | `cosmosdb` | Azure Cosmos DB account URI (**required** for `cosmosdb`). |
+| `COSMOSDB_KEY` | — | *(unset)* | `cosmosdb` | Azure Cosmos DB primary key (**required** for `cosmosdb`). |
+| `COSMOSDB_DATABASE` | — | `portico_db` | `cosmosdb` | Azure Cosmos DB database name. |
+| `COSMOSDB_CONTAINER` | — | `portico_servers` | `cosmosdb` | Azure Cosmos DB container name (partition key `/tenant_id`). |
+
+#### 6. Two-Tier Cache & Runtime Tuning
+
+| Variable | Alias | Default | Required | Description |
+| :--- | :--- | :--- | :---: | :--- |
+| `CACHE_LAYER` | — | `two_tier` (if `VALKEY_URL`/`REDIS_URL` set) else `memory` | No | Cache mode: `two_tier` (L1+L2), `memory` (L1 only), `valkey` (or `redis`, L2 only), or `none`. |
+| `VALKEY_URL` | `REDIS_URL` | `redis://localhost:6379/0` | No | Valkey / Redis connection URL for L2 cache and OAuth `state` storage. |
+| `CACHE_L1_TTL_SECONDS` | — | `30` | No | L1 in-memory `TTLCache` TTL in seconds. |
+| `CACHE_L1_MAXSIZE` | — | `1000` | No | Maximum entries in L1 in-memory `TTLCache`. |
+| `CACHE_L2_TTL_SECONDS` | — | `300` | No | Default L2 Valkey / Redis TTL in seconds. |
+| `TOOL_CACHE_TTL_SECONDS` | — | `60` | No | TTL (seconds) for aggregated external MCP tool definitions. |
+| `MAX_SERVERS_PER_TENANT` | — | `50` | No | Maximum external MCP servers per tenant (`429` when exceeded; `<= 0` disables limit). |
+| `EXTERNAL_MCP_TIMEOUT_SECONDS` | — | `5.0` | No | Default HTTP timeout (seconds) for outbound external MCP calls (overridable per server up to `300s`). |
+
+---
+
+## Development & Testing
+
+```bash
+# Run linter & formatter checks (Ruff)
+uv run ruff check .
+uv run ruff format --check .
+
+# Run full pytest suite
+uv run pytest
+
+# Run tests with coverage
+uv run pytest --cov=portico --cov-report=term-missing
+```
+
+---
+
+## Documentation & AI Agent Resources
+
+- **[AGENTS.md](AGENTS.md)** — Compact, token-efficient technical reference for coding agents and MCP client developers.
+- **[llms.txt](llms.txt)** — `llmstxt.org`-compliant project index and quick-start snippets for LLMs.
+- **[01. Gateway Architecture & FastMCP Hub](docs/01_gateway_architecture.md)**
+- **[02. Multi-Cloud Zero-Ops Storage & Two-Tier Cache](docs/02_mcp_database_schema.md)**
+- **[04. External Custom MCP Server Management & Dynamic Dispatch](docs/04_custom_server_dispatch.md)**
+- **[05. Per-User Authorization & OAuth B-1 Flow](docs/05_user_auth_and_oauth_flow.md)**
+- **[06. Zero-Downtime Secret Rotation Runbook](docs/operation_secret_rotation.md)**
+- **[Security Policy](SECURITY.md)** | **[Contributing](CONTRIBUTING.md)** | **[Changelog](CHANGELOG.md)**
+
+---
+
+## License
+
+Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
