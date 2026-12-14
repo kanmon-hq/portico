@@ -353,10 +353,7 @@ def test_list_and_sync_tools_with_streamable_http_sse(client: TestClient):
         )
     )
 
-    sse_body = (
-        "event: message\n"
-        'data: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search_docs","description":"Search documentation","inputSchema":{"type":"object"}}]}}\n\n'
-    )
+    sse_body = 'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search_docs","description":"Search documentation","inputSchema":{"type":"object"}}]}}\n\n'
     mock_resp = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=sse_body)
 
     with patch("httpx.AsyncClient.post", return_value=mock_resp):

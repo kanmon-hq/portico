@@ -264,11 +264,7 @@ class DynamoDBServerRepository(BaseServerRepository):
         def _scan_and_delete() -> int:
             from boto3.dynamodb.conditions import Attr
 
-            resp = table.scan(
-                FilterExpression=Attr("entity_type").eq("user_credential")
-                & Attr("tenant_id").eq(tenant_id)
-                & Attr("server_id").eq(server_id)
-            )
+            resp = table.scan(FilterExpression=Attr("entity_type").eq("user_credential") & Attr("tenant_id").eq(tenant_id) & Attr("server_id").eq(server_id))
             items = resp.get("Items", [])
             for it in items:
                 table.delete_item(Key={"PK": it["PK"], "SK": it["SK"]})

@@ -125,11 +125,7 @@ class FirestoreServerRepository(BaseServerRepository):
 
     async def list_user_credentials(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
         client = self._get_client()
-        query = (
-            client.collection(self._user_creds_collection)
-            .where("tenant_id", "==", tenant_id)
-            .where("user_id", "==", user_id)
-        )
+        query = client.collection(self._user_creds_collection).where("tenant_id", "==", tenant_id).where("user_id", "==", user_id)
         results: list[dict[str, Any]] = []
         async for d in query.stream():
             data = d.to_dict()
@@ -164,11 +160,7 @@ class FirestoreServerRepository(BaseServerRepository):
 
     async def delete_user_credentials_for_server(self, tenant_id: str, server_id: str) -> int:
         client = self._get_client()
-        query = (
-            client.collection(self._user_creds_collection)
-            .where("tenant_id", "==", tenant_id)
-            .where("server_id", "==", server_id)
-        )
+        query = client.collection(self._user_creds_collection).where("tenant_id", "==", tenant_id).where("server_id", "==", server_id)
         docs = [d async for d in query.stream()]
         for d in docs:
             await d.reference.delete()
@@ -176,11 +168,7 @@ class FirestoreServerRepository(BaseServerRepository):
 
     async def delete_user_credentials_for_user(self, tenant_id: str, user_id: str) -> int:
         client = self._get_client()
-        query = (
-            client.collection(self._user_creds_collection)
-            .where("tenant_id", "==", tenant_id)
-            .where("user_id", "==", user_id)
-        )
+        query = client.collection(self._user_creds_collection).where("tenant_id", "==", tenant_id).where("user_id", "==", user_id)
         docs = [d async for d in query.stream()]
         for d in docs:
             await d.reference.delete()

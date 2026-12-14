@@ -421,11 +421,7 @@ async def update_external_server(
             update_payload[field] = getattr(data, field)
 
     eff_auth_type = str(data.auth_type) if "auth_type" in fields_set and data.auth_type is not None else str(existing.get("auth_type", "none"))
-    eff_cred_scope = (
-        str(data.credential_scope)
-        if "credential_scope" in fields_set and data.credential_scope is not None
-        else str(existing.get("credential_scope", "tenant"))
-    )
+    eff_cred_scope = str(data.credential_scope) if "credential_scope" in fields_set and data.credential_scope is not None else str(existing.get("credential_scope", "tenant"))
     if "auth_type" in fields_set and data.auth_type is not None:
         update_payload["auth_type"] = eff_auth_type
     if "credential_scope" in fields_set and data.credential_scope is not None:
@@ -484,9 +480,7 @@ async def update_external_server(
                 auth_cfg["expires_at"] = data.expires_at
 
         has_auth_cfg = bool(auth_cfg.get("headers")) or eff_auth_type != AuthType.NONE
-        update_payload["encrypted_auth_config"] = (
-            encrypt_auth_config(auth_cfg, tenant_id=tenant_id) if has_auth_cfg else None
-        )
+        update_payload["encrypted_auth_config"] = encrypt_auth_config(auth_cfg, tenant_id=tenant_id) if has_auth_cfg else None
 
     saved = await repo.update_server(tenant_id, server_id, update_payload) or existing
     await invalidate_tool_cache(tenant_id)

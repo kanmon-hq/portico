@@ -313,11 +313,7 @@ async def exchange_oauth_code(
         )
 
     # コンテキスト一致検証 (CSRF / アカウント混線防止 - Fail-Fast)
-    if (
-        stored.get("tenant_id") != tenant_id
-        or stored.get("user_id") != user_id
-        or stored.get("server_id") != server_id
-    ):
+    if stored.get("tenant_id") != tenant_id or stored.get("user_id") != user_id or stored.get("server_id") != server_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="OAuth state binding mismatch: tenant, user, or server does not match",
