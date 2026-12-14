@@ -495,11 +495,13 @@ uv run pytest --cov=portico --cov-report=term-missing
 
 - **[AGENTS.md](AGENTS.md)** — Compact, token-efficient technical reference for coding agents and MCP client developers.
 - **[llms.txt](llms.txt)** — `llmstxt.org`-compliant project index and quick-start snippets for LLMs.
-- **[01. Gateway Architecture & FastMCP Hub](docs/01_gateway_architecture.md)**
-- **[02. Multi-Cloud Zero-Ops Storage & Two-Tier Cache](docs/02_mcp_database_schema.md)**
-- **[04. External Custom MCP Server Management & Dynamic Dispatch](docs/04_custom_server_dispatch.md)**
-- **[05. Per-User Authorization & OAuth B-1 Flow](docs/05_user_auth_and_oauth_flow.md)**
-- **[06. Zero-Downtime Secret Rotation Runbook](docs/operation_secret_rotation.md)**
+- **[Documentation Index](docs/README.md)** ([日本語](docs/ja/README.md))
+- **[01. Gateway Architecture & FastMCP Hub](docs/01_gateway_architecture.md)** ([日本語](docs/ja/01_gateway_architecture.md))
+- **[02. Multi-Cloud Zero-Ops Storage & Two-Tier Cache](docs/02_mcp_database_schema.md)** ([日本語](docs/ja/02_mcp_database_schema.md))
+- **[03. Reference Demo Tools Specification (Archived)](docs/03_builtin_tools_implementation.md)** ([日本語](docs/ja/03_builtin_tools_implementation.md))
+- **[04. External Custom MCP Server Management & Dynamic Dispatch](docs/04_custom_server_dispatch.md)** ([日本語](docs/ja/04_custom_server_dispatch.md))
+- **[05. Per-User Authorization & OAuth B-1 Flow](docs/05_user_auth_and_oauth_flow.md)** ([日本語](docs/ja/05_user_auth_and_oauth_flow.md))
+- **[06. Zero-Downtime Secret Rotation Runbook](docs/operation_secret_rotation.md)** ([日本語](docs/ja/operation_secret_rotation.md))
 - **[Security Policy](SECURITY.md)** | **[Contributing](CONTRIBUTING.md)** | **[Changelog](CHANGELOG.md)**
 
 ---

@@ -1,72 +1,74 @@
-# Portico — マルチクラウド・ゼロ運用ストレージ & 二段キャッシュ仕様書
+# Portico — Multi-Cloud Zero-Ops Storage & Two-Tier Cache Specification
 
-本ドキュメントは、Portico（MCP Gateway）におけるゼロ運用マスターストア（SQLite / DynamoDB / Firestore / Cosmos DB）の統一データモデル、および二段キャッシュ（L1: In-Memory + L2: Valkey/Redis）のアーキテクチャについて定義する。
+**English** | [日本語](ja/02_mcp_database_schema.md)
 
----
-
-## 目次
-
-- [1. 永続化 & キャッシュの設計方針](#1-永続化--キャッシュの設計方針)
-- [2. 二段キャッシュ (L1/L2) アーキテクチャ](#2-二段キャッシュ-l1l2-アーキテクチャ)
-- [3. 各マスターストアのデータモデル](#3-各マスターストアのデータモデル)
-  - [3-1. SQLite (ローカル / CI / 単体コンテナ)](#3-1-sqlite-ローカル--ci--単体コンテナ)
-  - [3-2. AWS DynamoDB (AWS サーバーレス)](#3-2-aws-dynamodb-aws-サーバーレス)
-  - [3-3. GCP Cloud Firestore (GCP サーバーレス)](#3-3-gcp-cloud-firestore-gcp-サーバーレス)
-  - [3-4. Azure Cosmos DB (Azure サーバーレス)](#3-4-azure-cosmos-db-azure-サーバーレス)
-- [4. 暗号化 & テナント分離](#4-暗号化--テナント分離)
+This document defines Portico's unified data model across its four cloud-agnostic zero-ops master storage backends (**SQLite**, **AWS DynamoDB**, **GCP Cloud Firestore**, and **Azure Cosmos DB**), its two-tier caching architecture (**L1 In-Memory + L2 Valkey/Redis**), and its cryptographic tenant/user isolation model.
 
 ---
 
-## 1. 永続化 & キャッシュの設計方針
+## Table of Contents
 
-Portico はクラウド非依存のマイクロサービスとして、特定の RDBMS（PostgreSQL等）に依存せず、**「各クラウドネイティブなゼロ運用 NoSQL + ゼロ依存 SQLite」** をマスターストアとして採用する。
-
-- **サーバーレス・ゼロ運用**:
-  - AWS、GCP、Azure の各環境で接続プール枯渇やインスタンス管理が不要なサーバーレス NoSQL を利用可能。
-- **ローカル・単体運用の手軽さ**:
-  - 外部ミドルウェア不要な SQLite（ファイルまたは `:memory:`）により、単一バイナリ/コンテナで即座に動作。
-- **二段キャッシュによるマイクロ秒応答**:
-  - プロセス内インメモリキャッシュ（L1）と分散 Valkey/Redis キャッシュ（L2）を併用し、ツール実行時の DB 負荷を極小化。
+- [1. Persistence & Caching Design Principles](#1-persistence--caching-design-principles)
+- [2. Two-Tier Cache (L1/L2) Architecture](#2-two-tier-cache-l1l2-architecture)
+- [3. Master Storage Data Models](#3-master-storage-data-models)
+  - [3.1. SQLite (Local / CI / Single Container)](#31-sqlite-local--ci--single-container)
+  - [3.2. AWS DynamoDB (Single-Table Design)](#32-aws-dynamodb-single-table-design)
+  - [3.3. GCP Cloud Firestore](#33-gcp-cloud-firestore)
+  - [3.4. Azure Cosmos DB](#34-azure-cosmos-db)
+- [4. Encryption & Tenant/User Isolation](#4-encryption--tenantuser-isolation)
 
 ---
 
-## 2. 二段キャッシュ (L1/L2) アーキテクチャ
+## 1. Persistence & Caching Design Principles
+
+Portico is designed as a cloud-agnostic microservice with **no dependency on a dedicated RDBMS (such as PostgreSQL)**. Instead, it abstracts persistence behind `BaseServerRepository` (`src/portico/storage/base.py`) with four zero-ops backends:
+
+- **Serverless & Zero-Ops**: Supports managed serverless NoSQL stores on AWS (DynamoDB), GCP (Firestore), and Azure (Cosmos DB) without connection-pool exhaustion or database instance management.
+- **Zero-Dependency Local & Single-Container Mode**: Ships with async SQLite (`aiosqlite`, file-backed or `:memory:`) for instant local development, testing, and lightweight self-hosting.
+- **Sub-Millisecond Hot Path via Two-Tier Caching**: Combines a process-local L1 `TTLCache` with a shared L2 Valkey/Redis cache to minimize storage reads during high-frequency tool discovery and execution.
+
+---
+
+## 2. Two-Tier Cache (L1/L2) Architecture
 
 ```mermaid
 flowchart TD
-    Req["ツール実行 / 一覧取得リクエスト"]
-    
+    Req["Tool Execution / Catalog Lookup Request"]
+
     subgraph App["Portico App Process"]
-        L1["L1: プロセス内インメモリキャッシュ<br>(TTL: 10〜30秒 / LRU)"]
+        L1["L1: Process-Local In-Memory TTLCache<br/>(CACHE_L1_TTL_SECONDS, default 30s)"]
     end
-    
-    subgraph Distributed["分散インフラ"]
-        L2["L2: Valkey / Redis 分散キャッシュ<br>(TTL: 5〜15分)"]
-        L3["L3: ゼロ運用マスターストア<br>(SQLite / DynamoDB / Firestore / Cosmos DB)"]
+
+    subgraph Distributed["Shared Infrastructure"]
+        L2["L2: Valkey / Redis Distributed Cache<br/>(CACHE_L2_TTL_SECONDS, default 300s)"]
+        L3["L3: Zero-Ops Master Store<br/>(SQLite / DynamoDB / Firestore / Cosmos DB)"]
     end
 
     Req --> L1
-    L1 -- L1 Cache Miss --> L2
-    L2 -- L2 Cache Miss --> L3
+    L1 -- "L1 Cache Miss" --> L2
+    L2 -- "L2 Cache Miss" --> L3
 
-    L3 -.->|データ返却| L2
-    L2 -.->|L1に補充| L1
+    L3 -.->|"Populate"| L2
+    L2 -.->|"Populate"| L1
 ```
 
-- **読み取りフロー**:
-  1. L1（In-Memory）を探索（0.001ms）
-  2. L1 ミス時、L2（Valkey/Redis）を探索（0.5ms）し、L1 にキャッシュ補充
-  3. L2 ミス時、マスターストア（L3）から読み出し、L2 および L1 の双方にキャッシュ補充
-- **書き込み・更新・削除フロー**:
-  - マスターストアへ書き込み後、L2 を更新/削除し、全インスタンスの L1 を無効化（または短時間 TTL で自動破棄）。
+- **Read Flow**: Checks L1 (`MemoryCache`) → on miss, checks L2 (`ValkeyCache`) and backfills L1 → on miss, queries the master store (L3) and populates both L2 and L1.
+- **Write / Invalidation Flow**: Mutations write to the master store and immediately invalidate the scoped keys in both L2 and L1.
+- **Cache Keys**:
+  - `servers:{tenant_id}` — Registered server metadata per tenant.
+  - `tools:{tenant_id}` — Aggregated tool catalog (tenant-scoped).
+  - `tools:{tenant_id}:{user_id}` — Aggregated tool catalog isolated per end user.
+  - `oauth_state:{state}` — One-time OAuth B-1 state & PKCE payload (TTL `600s`).
 
 ---
 
-## 3. 各マスターストアのデータモデル
+## 3. Master Storage Data Models
 
-### 3-1. SQLite (ローカル / CI / 単体コンテナ)
+All four backends store both **external MCP server definitions** and **per-user credentials** (`user_credentials`), with cascading deletion of user credentials whenever a server is deleted.
 
-テーブル `portico_custom_servers`:
+### 3.1. SQLite (Local / CI / Single Container)
+
+Implemented in `src/portico/storage/sqlite.py`:
 
 ```sql
 CREATE TABLE IF NOT EXISTS portico_custom_servers (
@@ -78,70 +80,89 @@ CREATE TABLE IF NOT EXISTS portico_custom_servers (
     auth_type TEXT NOT NULL DEFAULT 'none',
     encrypted_auth_config TEXT,
     scopes TEXT DEFAULT '[]',
+    credential_scope TEXT NOT NULL DEFAULT 'tenant',
+    tool_scopes TEXT DEFAULT '{}',
+    oauth_discovery INTEGER NOT NULL DEFAULT 0,
+    timeout_seconds REAL,
+    expires_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_portico_custom_servers_tenant_url 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_portico_custom_servers_tenant_url
 ON portico_custom_servers (tenant_id, url);
+
+CREATE TABLE IF NOT EXISTS portico_user_credentials (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    auth_type TEXT NOT NULL DEFAULT 'none',
+    encrypted_auth_config TEXT NOT NULL,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, user_id, server_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_portico_user_credentials_server
+ON portico_user_credentials (tenant_id, server_id);
 ```
 
-### 3-2. AWS DynamoDB (AWS サーバーレス)
+### 3.2. AWS DynamoDB (Single-Table Design)
 
-Kura 互換の 1 テーブル設計を採用。
+Implemented in `src/portico/storage/dynamodb.py` (auto-created with `PAY_PER_REQUEST` billing if missing):
 
-| 属性名 | 型 | キー種別 | 説明 |
-|:---|:---:|:---:|:---|
-| `PK` | String | **Partition Key** | `TENANT#<tenant_id>` |
-| `SK` | String | **Sort Key** | `SERVER#<server_id>` |
-| `id` | String | Attribute | サーバー識別子 (`ext-...`) |
-| `tenant_id` | String | Attribute | テナント識別子 |
-| `name` | String | Attribute | サーバー表示名 |
-| `url` | String | Attribute | SSE エンドポイント URL |
-| `status` | String | Attribute | `active` / `connected` |
-| `auth_type` | String | Attribute | `none` / `bearer` / `api_key` / `custom` |
-| `encrypted_auth_config` | String | Attribute | AES-256-GCM 暗号化済み認証ヘッダー |
-| `scopes` | StringSet | Attribute | 認可スコープ一覧 |
-| `created_at` | String | Attribute | ISO 8601 作成日時 |
-| `updated_at` | String | Attribute | ISO 8601 更新日時 |
+| Entity | Partition Key (`PK`) | Sort Key (`SK`) | Key Attributes |
+| :--- | :--- | :--- | :--- |
+| **External Server** | `TENANT#<tenant_id>` | `SERVER#<server_id>` | `id`, `tenant_id`, `name`, `url`, `status`, `auth_type`, `credential_scope`, `encrypted_auth_config`, `scopes`, `tool_scopes`, `oauth_discovery`, `timeout_seconds`, `expires_at`, `created_at`, `updated_at` |
+| **User Credential** | `TENANT#<tenant_id>#USER#<user_id>` | `CRED#<server_id>` | `entity_type="user_credential"`, `tenant_id`, `user_id`, `server_id`, `auth_type`, `encrypted_auth_config`, `expires_at`, `created_at`, `updated_at` |
 
-### 3-3. GCP Cloud Firestore (GCP サーバーレス)
+### 3.3. GCP Cloud Firestore
 
-- **コレクション**: `portico_servers`
-- **ドキュメント ID**: `<tenant_id>_<server_id>`
-- **フィールド**: `id`, `tenant_id`, `name`, `url`, `status`, `auth_type`, `encrypted_auth_config`, `scopes` (Array), `created_at`, `updated_at`
+Implemented in `src/portico/storage/firestore.py`:
 
-### 3-4. Azure Cosmos DB (Azure サーバーレス)
+- **Servers Collection**: `{FIRESTORE_COLLECTION}` (default `portico_servers`), document ID `{tenant_id}_{server_id}`.
+- **User Credentials Collection**: `{FIRESTORE_COLLECTION}_user_credentials`, document ID `{tenant_id}__{user_id}__{server_id}`.
 
-- **データベース**: `portico_db`
-- **コンテナ**: `portico_servers` (パーティションキー: `/tenant_id`)
-- **ドキュメント ID**: `<tenant_id>_<server_id>`
+### 3.4. Azure Cosmos DB
+
+Implemented in `src/portico/storage/cosmos.py`:
+
+- **Database**: `COSMOSDB_DATABASE` (default `portico_db`).
+- **Container**: `COSMOSDB_CONTAINER` (default `portico_servers`, partition key `/tenant_id`).
+- **Servers**: Document ID `{tenant_id}_{server_id}`.
+- **User Credentials**: Document ID `cred:{user_id}:{server_id}` with `doc_type = "user_credential"` inside the same `/tenant_id` partition.
 
 ---
 
-## 4. 暗号化 & テナント分離 (P-1, P-9)
+## 4. Encryption & Tenant/User Isolation
 
-### 4-1. DynamoDB テナント分離設計
-Portico では AWS DynamoDB 上で **Kura 互換の 1 テーブル設計** を採用し、論理的・構造的な完全テナント分離を実現している。
+### 4.1. Partition-Level Tenant Isolation
 
-- **パーティションキー (PK)**: `TENANT#<tenant_id>`
-- **ソートキー (SK)**: `SERVER#<server_id>`
-- **テナント境界の保証**:
-  1. すべてのクエリおよび更新操作は `PK = :tenant_pk` の等値条件を必須とし、物理的に同一パーティション内でのみ実行される。
-  2. テーブルスキャン（Scan API）は一切使用せず、他テナントのパーティションを走査することは不可能。
-  3. 各 API エンドポイントはリクエストコンテキスト (`X-Tenant-ID`) から解決された `tenant_id` をリポジトリに渡し、明示的なパーティションキーを構成する。
+Every repository query requires an explicit `tenant_id` (and `user_id` for user credentials) resolved from the verified request context:
 
-### 4-2. テナント越境防止テスト (P-9, C-5)
-CI / 契約テストにおいて以下の越境テストケースを常時検証する：
-- **読み取り越境の阻止**: テナント A の認証コンテキストから、テナント B に存在するサーバー ID を指定して `GET /v1/servers/{server_id}` を実行した場合、データが存在していても 404 Not Found となること。
-- **書き込み・削除越境の阻止**: テナント A からテナント B のサーバー ID を指定して `DELETE /v1/servers/{server_id}` を実行しても削除されず 404 となること。
-- **全件一覧の分離**: テナント A の `GET /v1/servers` には、テナント A のサーバーのみが返却され、他テナントのサーバーが混入しないこと。
+- On DynamoDB, reads and queries are strictly bound to `PK = TENANT#<tenant_id>` or `PK = TENANT#<tenant_id>#USER#<user_id>`.
+- On Cosmos DB, every read, query, upsert, and delete passes `partition_key=tenant_id`.
+- On SQLite and Firestore, composite primary keys and `WHERE` predicates enforce tenant and user boundaries on every operation.
 
-### 4-3. KMS 封筒暗号化 (Envelope Encryption: P-1)
-- **テナント別暗号化コンテキスト**:
-  暗号化コンテキストに `{"tenant_id": "<tenant_id>", "purpose": "mcp_auth"}` をバインド。
-  別テナントの鍵コンテキストでは復号できないため、万一ストア層でデータが混入しても資格情報の復号は暗号学的に失敗する。
-- **データ形式**:
-  `enc:v2:kms:<key_id>:<version>:<encrypted_dek>:<nonce>:<ciphertext>`
-  キー版と識別子を保持し、シームレスなローテーション・再暗号化（`reencrypt_auth_config`）に対応。
+### 4.2. Cross-Tenant Isolation Verification
+
+Automated contract tests (`tests/test_contract.py`, `tests/test_storage_and_cache.py`, `tests/test_user_auth_and_oauth.py`) continuously verify:
+- Reading or updating Tenant B's server from Tenant A returns `404 Not Found`.
+- Deleting Tenant B's server from Tenant A has no effect and returns `404 Not Found`.
+- `GET /v1/servers` returns exclusively the caller's tenant records.
+- Decrypting User A's credentials under User B's or Tenant B's context fails cryptographically.
+
+### 4.3. Envelope Encryption (AES-256-GCM / AWS KMS)
+
+Implemented in `src/portico/services/crypto.py`:
+
+- **Ciphertext Formats**:
+  - AWS KMS: `enc:v2:kms:<b64url_key_id>:v1:<b64_enc_dek>:<b64_nonce>:<b64_ciphertext>`
+  - Local Envelope: `enc:v2:local:<b64url_key_id>:v1:<b64_enc_dek>:<b64_nonce>:<b64_ciphertext>`
+  - Legacy v1 (read-only compatibility for tenant credentials only; never accepted for user credentials): `enc:v1:<b64_nonce>:<b64_ciphertext>`
+- **Cryptographic Context Binding**:
+  - Tenant credentials bind `{"tenant_id": "<tenant_id>", "purpose": "mcp_auth"}`.
+  - Per-user credentials bind `{"tenant_id": "<tenant_id>", "user_id": "<user_id>", "purpose": "mcp_user_auth"}` with zero fallback.
+- **Key Rotation**: `reencrypt_auth_config()` decrypts existing records and re-encrypts them under a new key ID or provider.

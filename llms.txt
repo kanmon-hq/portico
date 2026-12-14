@@ -45,6 +45,7 @@ curl -X POST http://localhost:8001/v1/tools/google_drive_mcp__list_files/call \
 
 ## Architecture & Specifications
 
+- [Documentation Index](https://github.com/kanmon-hq/portico/blob/main/docs/README.md): Index of all architecture specifications and operational runbooks (English default, Japanese mirrors in `docs/ja/`).
 - [01. Gateway Architecture & FastMCP Hub](https://github.com/kanmon-hq/portico/blob/main/docs/01_gateway_architecture.md): FastAPI + FastMCP integration, lifecycle hooks, and interface design.
 - [02. Multi-Cloud Zero-Ops Storage & Two-Tier Cache](https://github.com/kanmon-hq/portico/blob/main/docs/02_mcp_database_schema.md): SQLite, DynamoDB, Firestore, and Cosmos DB partitioning, L1/L2 Valkey caching, and KMS envelope encryption.
 - [04. External Custom MCP Server Management & Dynamic Dispatch](https://github.com/kanmon-hq/portico/blob/main/docs/04_custom_server_dispatch.md): External MCP server registration, probing, namespacing, and Streamable HTTP dispatch.

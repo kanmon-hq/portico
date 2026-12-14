@@ -147,7 +147,6 @@ portico/
 
 ## API エンドポイント一覧
 
-> [!IMPORTANT]
 > **認証モデル (Kura / Tollgate 準拠)**:
 > - **本番運用 (Gateway-Backed)**: 前段の Tollgate 等がエンドユーザーの API キー（`Authorization: Bearer <key>`）を認証・レート制限し、Portico へは共有シークレット `X-Gateway-Secret` およびテナントヘッダー（`X-Tenant-ID`, `X-Key-ID` 等）を付与して中継します。
 > - **ローカル開発 / スタンドアロン**: `INSECURE_NO_GATEWAY_AUTH=true` を設定することで、シークレット検証をバイパスして直接リクエスト可能です。
@@ -372,10 +371,13 @@ uv run pytest --cov=portico
 
 ## 詳細仕様書 & ガイド
 
-- [01. アーキテクチャ & FastMCP ハブ仕様書 (docs/01_gateway_architecture.md)](docs/01_gateway_architecture.md)
-- [02. マルチクラウド・ゼロ運用ストレージ & 二段キャッシュ仕様書 (docs/02_mcp_database_schema.md)](docs/02_mcp_database_schema.md)
-- [03. テスト・デモ用リファレンスツール実装仕様書 (docs/03_builtin_tools_implementation.md)](docs/03_builtin_tools_implementation.md)
-- [04. 外部カスタム MCP サーバー管理 & 動的ディスパッチ仕様書 (docs/04_custom_server_dispatch.md)](docs/04_custom_server_dispatch.md)
+- [仕様書インデックス (docs/ja/README.md)](docs/ja/README.md) ([English](docs/README.md))
+- [01. アーキテクチャ & FastMCP ハブ仕様書 (docs/ja/01_gateway_architecture.md)](docs/ja/01_gateway_architecture.md)
+- [02. マルチクラウド・ゼロ運用ストレージ & 二段キャッシュ仕様書 (docs/ja/02_mcp_database_schema.md)](docs/ja/02_mcp_database_schema.md)
+- [03. テスト・デモ用リファレンスツール実装仕様書 (docs/ja/03_builtin_tools_implementation.md)](docs/ja/03_builtin_tools_implementation.md)
+- [04. 外部カスタム MCP サーバー管理 & 動的ディスパッチ仕様書 (docs/ja/04_custom_server_dispatch.md)](docs/ja/04_custom_server_dispatch.md)
+- [05. ユーザー単位認可 & OAuth B-1 フロー仕様書 (docs/ja/05_user_auth_and_oauth_flow.md)](docs/ja/05_user_auth_and_oauth_flow.md)
+- [06. 共有シークレット無停止ローテーション運用手順書 (docs/ja/operation_secret_rotation.md)](docs/ja/operation_secret_rotation.md)
 - [コントリビューションガイド (CONTRIBUTING.md)](CONTRIBUTING.md)
 - [セキュリティポリシー (SECURITY.md)](SECURITY.md)
 - [変更履歴 (CHANGELOG.md)](CHANGELOG.md)

@@ -1,133 +1,142 @@
-# Portico — アーキテクチャ & FastMCP ハブ仕様書
+# Portico — Gateway Architecture & FastMCP Hub Specification
 
-本ドキュメントは、Portico（MCP Gateway）におけるサービス構造、FastAPI と FastMCP の統合設計、提供エンドポイント、および起動ライフサイクルについて定義する。
+**English** | [日本語](ja/01_gateway_architecture.md)
 
----
-
-## 目次
-
-- [1. サービス概要とアーキテクチャ](#1-サービス概要とアーキテクチャ)
-- [2. インターフェース設計](#2-インターフェース設計)
-- [3. アプリケーションライフサイクル (lifespan)](#3-アプリケーションライフサイクル-lifespan)
-- [4. 環境変数マッピング (core/config.py)](#4-環境変数マッピング-coreconfigpy)
+This document defines the service structure of **Portico (MCP Gateway)**, the integration between **FastAPI** and **FastMCP 4**, inbound/outbound interfaces, application startup/shutdown lifecycle, and core environment variable mapping.
 
 ---
 
-## 1. サービス概要とアーキテクチャ
+## Table of Contents
 
-MCP Gateway は、AI Engine や MCP クライアント（Claude Desktop, Cursor, LangGraph 等）からの指示を受け取り、実際の外部 SaaS や社内システムへの安全な API 呼び出しを行う実行レイヤーである。
+- [1. Service Overview & Architecture](#1-service-overview--architecture)
+- [2. Interface Design](#2-interface-design)
+- [3. Application Lifecycle (`lifespan`)](#3-application-lifecycle-lifespan)
+- [4. Environment Variable Mapping (`core/config.py`)](#4-environment-variable-mapping-coreconfigpy)
+
+---
+
+## 1. Service Overview & Architecture
+
+Portico acts as the authenticated execution and routing layer between AI engines / MCP clients (Claude Desktop, Cursor, LangGraph, B2B SaaS backends) and external MCP servers. It is designed to sit inside a private VPC behind an edge API gateway such as **Tollgate**.
 
 ```mermaid
 flowchart TD
-    AI["AI Engine / MCP クライアント<br/>(Claude Desktop, Cursor, LangGraph 等)"]
-    GW["認証ゲートウェイ (Tollgate / Proxy)"]
-    
-    subgraph Portico ["Portico (MCP Gateway : 8001)"]
-        ROUTER["FastAPI Router / FastMCP Hub<br/>(X-Gateway-Secret 検証)"]
-        
-        subgraph Endpoints ["公開インターフェース"]
-            SSE["MCP SSE<br/>• /v1/sse (tools/list, tools/call)"]
-            MGMT["外部 MCP 管理 REST<br/>• GET/POST/DELETE /v1/servers"]
-        end
-        
-        subgraph CoreServices ["コアサービス"]
-            DISPATCH["動的ディスパッチャー / ツール集約"]
-            CACHE["TTL ツールキャッシュ"]
-            AUDIT["監査ログ・SSRF バリデーター"]
-        end
-        
-        subgraph Adapters ["組み込みリファレンスツール"]
-            SLACK["Slack Adapter"]
-            GOOGLE["Google Adapter"]
-        end
-        
-        STORE["ゼロ運用マスターストア<br/>• SQLite / AWS DynamoDB / GCP / Azure"]
-    end
-    
-    EXT_SaaS["外部 SaaS (Slack / Google)"]
-    EXT_MCP["顧客・外部 MCP サーバー"]
+    AI["AI Engine / MCP Client<br/>(Claude Desktop, Cursor, LangGraph, B2B App)"]
+    GW["Edge Auth Gateway (Tollgate / Reverse Proxy)"]
 
-    AI -->|"リクエスト"| GW
-    GW -->|"MCP (SSE) + X-Gateway-Secret"| SSE
-    GW -.->|"管理 REST + X-Gateway-Secret"| MGMT
-    
+    subgraph Portico["Portico (MCP Gateway :8001)"]
+        ROUTER["FastAPI Router / FastMCP 4 Hub<br/>(X-Gateway-Secret & Fail-Fast Conflict Check)"]
+
+        subgraph Endpoints["Inbound Interfaces"]
+            SSE["MCP SSE<br/>• GET /v1/sse<br/>• POST /v1/messages"]
+            TOOLS["Synchronous Tool REST<br/>• GET /v1/tools, POST /v1/tools/sync<br/>• POST /v1/tools/{name}/call, /v1/tools/execute"]
+            MGMT["Server & OAuth B-1 REST<br/>• /v1/servers, /user-credentials<br/>• /oauth/authorize, /oauth/exchange"]
+            INT["Internal & Ops<br/>• DELETE /v1/internal/tenants/*<br/>• /livez, /readyz, /healthz, /metrics"]
+        end
+
+        subgraph CoreServices["Core Services"]
+            DISPATCH["Dynamic Dispatcher & Parallel Tool Aggregator"]
+            OAUTH["OAuth 2.0 / MCP OAuth 2.1 Discovery & Auto-Refresh"]
+            CRYPTO["AES-256-GCM Envelope Encryption (AWS KMS / Local)"]
+            AUDIT["Audit Logger (portico.audit) & SSRF Validator"]
+        end
+
+        CACHE["Two-Tier Cache (L1 In-Memory + L2 Valkey/Redis)"]
+        STORE["Zero-Ops Master Store<br/>(SQLite / DynamoDB / Firestore / Cosmos DB)"]
+    end
+
+    EXT_MCP["External MCP Servers<br/>(Streamable HTTP JSON-RPC 2.0)"]
+
+    AI -->|"Request"| GW
+    GW -->|"MCP SSE + X-Gateway-Secret"| SSE
+    GW -->|"Sync Tool REST + X-Gateway-Secret"| TOOLS
+    GW -.->|"Mgmt / OAuth REST + X-Gateway-Secret"| MGMT
+
     SSE --> ROUTER
+    TOOLS --> ROUTER
     MGMT --> ROUTER
     ROUTER --> CoreServices
-    
-    CoreServices --> Adapters
-    CoreServices --> STORE
-    CoreServices -->|"プロキシ実行"| EXT_MCP
-    
-    Adapters -->|"API 連携 (モック切替可)"| EXT_SaaS
+    CoreServices --> CACHE
+    CACHE -->|"Cache Miss"| STORE
+    CoreServices -->|"Authenticated Proxy Call"| EXT_MCP
 ```
 
 ---
 
-## 2. インターフェース設計
+## 2. Interface Design
 
-MCP Gateway は、ツール探索・実行を MCP プロトコルに一本化し、管理用 API を REST で提供する。
+Portico exposes both **MCP protocol** endpoints (for stateful MCP clients) and **REST APIs** (for stateless tool execution, server administration, and per-user OAuth flows):
 
-1. **MCP / SSE エンドポイント (`/v1/sse`)**:
-   - Model Context Protocol (MCP) 標準に準拠した Server-Sent Events (SSE) ストリーミングインターフェース。
-   - ツール一覧取得（`tools/list`）およびツール実行（`tools/call`）を処理。
-   - `X-Gateway-Secret` 共有シークレット認証（新旧ローテーション対応）および Tollgate 連携ヘッダー透過に対応。
-2. **外部 MCP サーバー管理 REST API (`/v1/servers`)**:
-   - テナント別の外部 MCP サーバー登録・一覧・削除を行う管理インターフェース。
+1. **MCP SSE Endpoint (`/v1/sse`, `/v1/messages`)**:
+   - Mounted via `gateway_mcp.http_app(transport="sse")` under `/v1` (`src/portico/main.py`).
+   - Dynamically handles `tools/list` and `tools/call` per tenant, end user (`X-User-ID`), and granted scopes (`X-Scopes`).
+   - Authenticates requests via constant-time `X-Gateway-Secret` (or `Authorization: Bearer`) verification with zero-downtime secret rotation (`GATEWAY_SHARED_SECRET_PREVIOUS`).
+2. **Synchronous Tool Execution REST API (`/v1/tools/*`)**:
+   - `GET /v1/tools`, `POST /v1/tools/sync`, `POST /v1/tools/{tool_name}/call`, and `POST /v1/tools/execute`.
+   - Enables single-round-trip tool execution without establishing an SSE session, forwarding `X-Request-ID`, `Idempotency-Key`, and `X-Workflow-Execution-ID`.
+3. **External MCP Server & Per-User Auth Management (`/v1/servers/*`)**:
+   - Full CRUD (`GET`, `POST`, `PATCH`, `DELETE`), credential expiration metadata (`GET /v1/servers/credentials/expirations`), per-user PAT/API key management (`/user-credentials`), and Pattern B-1 OAuth 3LO (`/oauth/authorize`, `/oauth/exchange`).
+4. **Internal Cleanup & Operational Endpoints**:
+   - `/v1/internal/tenants/{tenant_id}` and `/v1/internal/tenants/{tenant_id}/users/{user_id}` protected by `Authorization: Bearer <INTERNAL_API_KEY>`.
+   - `/livez`, `/readyz`, `/healthz`, `/metrics`, `/openapi.json`, and optional `/docs`, `/redoc`, `/scalar`.
 
 ---
 
-## 3. アプリケーションライフサイクル (lifespan)
+## 3. Application Lifecycle (`lifespan`)
 
-`main.py` の起動時処理において、以下が実行される。
+During FastAPI startup and shutdown (`src/portico/main.py`), Portico executes the following Fail-Fast initialization sequence:
 
 ```mermaid
 sequenceDiagram
     participant Main as FastAPI (main.py)
-    participant Hub as FastMCP Hub
-    participant Store as マスターストア (DynamoDB / SQLite)
+    participant Config as Crypto & Auth Validators
+    participant Store as Master Store (SQLite / DynamoDB / Firestore / Cosmos DB)
 
-    Note over Main: 起動処理開始 (Startup)
-    Main->>Main: validate_crypto_config()
-    Main->>Main: validate_gateway_auth_config()
-    Main->>Store: init_storage() 呼び出し
-    Store->>Store: テーブル・接続リソースの初期化
-    Main->>Hub: 標準ツール (Slack, Google) のディスパッチ登録
-    Note over Main: 起動完了 (ポート 8001 受付開始)
+    Note over Main: Startup
+    Main->>Config: validate_crypto_config()
+    Main->>Config: validate_gateway_auth_config()
+    Main->>Store: init_storage()
+    Store->>Store: Initialize tables / collections / connections
+    Note over Main: Ready (listening on port 8001)
 
-    Note over Main: 終了処理 (Shutdown)
-    Main->>Store: close_storage() によるリソース解放
-    Note over Main: シャットダウン完了
+    Note over Main: Shutdown
+    Main->>Store: close_storage()
+    Note over Main: Shutdown complete
 ```
+
+- **`validate_crypto_config()`**: In `ENVIRONMENT=production`, aborts startup if neither `KMS_KEY_ID` nor a non-default `SECRET_ENCRYPTION_KEY` is configured.
+- **`validate_gateway_auth_config()`**: In `ENVIRONMENT=production` (when `INSECURE_NO_GATEWAY_AUTH=false`), aborts startup if `GATEWAY_SHARED_SECRET` is missing or shorter than 32 characters.
 
 ---
 
-## 4. 環境変数マッピング (core/config.py)
+## 4. Environment Variable Mapping (`core/config.py`)
 
-MCP Gateway が利用する環境変数一覧。
+Core configuration variables loaded by `src/portico/core/config.py` and `src/portico/services/crypto.py` (see [README.md](../README.md#configuration--environment-variables) for the complete exhaustive list):
 
-| 環境変数名 | デフォルト値 | 必須 | 説明 |
-|------------|--------------|:---:|------|
-| `ENVIRONMENT` | `development` | 任意 | 実行環境 (`development` / `production`) |
-| `GATEWAY_SHARED_SECRET` | *(未設定)* | 本番必須 | ゲートウェイ共有シークレット (32文字以上。本番未設定時は起動時エラー) |
-| `GATEWAY_SHARED_SECRET_PREVIOUS` | *(未設定)* | 任意 | シークレットローテーション移行期間用の旧シークレット |
-| `GATEWAY_SECRET_HEADER` | `X-Gateway-Secret` | 任意 | シークレットを受け取るヘッダー名 |
-| `INSECURE_NO_GATEWAY_AUTH` | `false` | 任意 | `true` の場合、シークレット検証をバイパス (開発専用) |
-| `ROOT_PATH` | `/gateway` | 任意 | リバースプロキシ（Nginx / ALB）配下用のルートパス |
-| `OPENAPI_PATH` | `/openapi.json` | 任意 | OpenAPI 3.1 仕様エンドポイントパス (空文字等で無効化可) |
-| `DOCS_PATH` | *(無効)* | 任意 | Swagger UI ドキュメントパス (例: `/docs`) |
-| `REDOC_URL` | *(無効)* | 任意 | ReDoc ドキュメントパス (例: `/redoc`) |
-| `SCALAR_URL` | *(無効)* | 任意 | Scalar API Reference ドキュメントパス (例: `/scalar`) |
-| `LOG_LEVEL` | `INFO` | 任意 | ログ出力レベル (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
-| `MOCK_EXTERNAL_APIS` | `true` | 任意 | `true` の場合、外部 SaaS を実際に叩かずモックレスポンスを返却 |
-| `STORAGE_BACKEND` | `sqlite` | 任意 | マスターストア種別 (`sqlite` / `dynamodb` / `firestore` / `cosmosdb`) |
-| `SQLITE_PATH` | `portico.db` | 任意 | SQLite DB ファイルパス (`:memory:` でインメモリ) |
-| `CACHE_LAYER` | `two_tier` / `memory` | 任意 | キャッシュ階層 (`two_tier` / `memory` / `valkey` / `none`) |
-| `VALKEY_URL` | `redis://localhost:6379/0` | 任意 | 分散キャッシュ Valkey / Redis 接続 URL |
-| `SECRET_ENCRYPTION_KEY` | *(未設定時ランダム生成)* | 本番必須 | 外部サーバー認証情報暗号化キー (AES-256) |
-| `INTERNAL_API_KEY` | *(未設定時無効)* | 推奨 | 内部サービス専用 API の Bearer 認証キー (`Authorization: Bearer <INTERNAL_API_KEY>`) |
-| `DEFAULT_TENANT_ID` | `tenant_default` | 任意 | テナント未指定時の既定テナント ID |
-| `ALLOW_LOCAL_MCP_SERVERS` | `true` (dev) / `false` (prod) | 任意 | ローカル / プライベート IP への外部 MCP サーバー登録可否 |
-| `MAX_SERVERS_PER_TENANT` | `50` | 任意 | テナント毎の外部 MCP サーバー登録上限数 |
-| `TOOL_CACHE_TTL_SECONDS` | `60` | 任意 | ツール集約キャッシュ TTL (秒) |
-| `EXTERNAL_MCP_TIMEOUT_SECONDS` | `5.0` | 任意 | 外部 MCP サーバー通信タイムアウト (秒) |
+| Variable | Default | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `ENVIRONMENT` (`ENV`) | `development` | Optional | Runtime environment (`development` / `production`) |
+| `GATEWAY_SHARED_SECRET` | *(unset)* | **Prod** | Shared gateway secret (≥ 32 chars; Fail-Fast in production) |
+| `GATEWAY_SHARED_SECRET_PREVIOUS` | *(unset)* | Optional | Previous shared secret accepted during rotation |
+| `GATEWAY_SECRET_HEADER` | `X-Gateway-Secret` | Optional | Header name reported in auth error messages |
+| `INSECURE_NO_GATEWAY_AUTH` | `false` | Optional | Bypass shared secret check (`true` for local dev only) |
+| `INTERNAL_API_KEY` | *(unset)* | Recommended | Bearer token for `/v1/internal/*` cleanup APIs |
+| `INTERNAL_API_KEY_PREVIOUS` | *(unset)* | Optional | Previous internal API key for rotation |
+| `CRYPTO_PROVIDER` | `auto` | Optional | Envelope encryption provider (`auto` / `kms` / `local`) |
+| `KMS_KEY_ID` | *(unset)* | **Prod*** | AWS KMS Key ID / ARN for envelope encryption |
+| `SECRET_ENCRYPTION_KEY` | *(dev salt)* | **Prod*** | Local AES-256-GCM master secret (required in prod if `KMS_KEY_ID` is unset) |
+| `DEFAULT_TENANT_ID` | `tenant_default` | Optional | Fallback tenant ID when omitted |
+| `ALLOW_LOCAL_MCP_SERVERS` | `true` (dev) / `false` (prod) | Optional | Allow localhost/private IPs in SSRF validator (metadata IPs always blocked) |
+| `ALLOWED_PRIVATE_NETWORKS` | `""` | Optional | Comma-separated allowlisted VPC CIDR ranges |
+| `ALLOWED_PRIVATE_HOSTS` | `""` | Optional | Comma-separated allowlisted VPC hostnames |
+| `ALLOWED_OAUTH_REDIRECT_URIS` | `""` | Recommended | Comma-separated allowlist of OAuth `redirect_uri` values |
+| `STORAGE_BACKEND` | `sqlite` | Optional | Master store (`sqlite` / `dynamodb` / `firestore` / `cosmosdb`) |
+| `CACHE_LAYER` | `two_tier` / `memory` | Optional | Cache mode (`two_tier` / `memory` / `valkey` / `none`) |
+| `VALKEY_URL` (`REDIS_URL`) | `redis://localhost:6379/0` | Optional | Distributed L2 cache & OAuth state store URL |
+| `ROOT_PATH` | `/gateway` | Optional | ASGI `root_path` behind reverse proxy |
+| `OPENAPI_PATH` | `/openapi.json` | Optional | OpenAPI 3.1 schema path (empty/`none`/`false`/`null` disables) |
+| `DOCS_PATH` / `REDOC_URL` / `SCALAR_URL` | *(disabled)* | Optional | Optional interactive API docs paths |
+| `LOG_LEVEL` | `INFO` | Optional | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `MAX_SERVERS_PER_TENANT` | `50` | Optional | Maximum external MCP servers per tenant (`<= 0` disables) |
+| `TOOL_CACHE_TTL_SECONDS` | `60` | Optional | Aggregated tool catalog cache TTL (seconds) |
+| `EXTERNAL_MCP_TIMEOUT_SECONDS` | `5.0` | Optional | Default outbound HTTP timeout to external MCP servers (seconds) |
