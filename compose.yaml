@@ -26,6 +26,9 @@ services:
       REDOC_URL: ${REDOC_URL:-/redoc}
       SCALAR_URL: ${SCALAR_URL:-/scalar}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      ADMIN_API_KEY_PREVIOUS: ${ADMIN_API_KEY_PREVIOUS:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       MOCK_EXTERNAL_APIS: ${MOCK_EXTERNAL_APIS:-true}
       INSECURE_NO_GATEWAY_AUTH: ${INSECURE_NO_GATEWAY_AUTH:-true}
     depends_on:
@@ -34,7 +37,7 @@ services:
       dynamodb-local:
         condition: service_started
     healthcheck:
-      test: [ "CMD-SHELL", "wget -q --spider http://localhost:8001/healthz || exit 1" ]
+      test: [ "CMD-SHELL", "wget -q --spider http://localhost:8001/livez || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 5

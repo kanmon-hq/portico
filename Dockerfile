@@ -41,8 +41,17 @@ RUN WHEEL_FILE=$(ls /dist/*.whl | head -n 1) && \
     else \
         uv pip install --system --no-cache "${WHEEL_FILE}"; \
     fi \
-    && rm -rf /dist
+    && rm -rf /dist \
+    && addgroup --system appgroup \
+    && adduser --system --ingroup appgroup appuser \
+    && mkdir -p /app /data \
+    && chown -R appuser:appgroup /app /data
+
+USER appuser
 
 EXPOSE 8001
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -q --spider http://localhost:8001/livez || exit 1
 
 CMD ["uvicorn", "portico.main:app", "--host", "0.0.0.0", "--port", "8001", "--log-level", "info"]
