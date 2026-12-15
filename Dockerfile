@@ -49,9 +49,11 @@ RUN WHEEL_FILE=$(ls /dist/*.whl | head -n 1) && \
 
 USER appuser
 
+ENV PORT=8001
+
 EXPOSE 8001
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget -q --spider http://localhost:8001/livez || exit 1
+    CMD sh -c 'wget -q --spider "http://localhost:${PORT:-8001}/livez" || exit 1'
 
-CMD ["uvicorn", "portico.main:app", "--host", "0.0.0.0", "--port", "8001", "--log-level", "info"]
+CMD ["sh", "-c", "exec uvicorn portico.main:app --host 0.0.0.0 --port \"${PORT:-8001}\" --log-level info"]

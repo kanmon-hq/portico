@@ -10,6 +10,7 @@ services:
     ports:
       - "8001:8001"
     environment:
+      PORT: ${PORT:-8001}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-dynamodb}
       DYNAMODB_TABLE_NAME: ${DYNAMODB_TABLE_NAME:-portico_servers}
       DYNAMODB_ENDPOINT: ${DYNAMODB_ENDPOINT:-http://dynamodb-local:8000}
