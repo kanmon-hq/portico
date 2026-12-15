@@ -90,12 +90,16 @@ async def get_request_context(
             detail="User ID conflict: Header X-User-ID does not match query user_id",
         )
 
-    # 2. Gateway 共有シークレットの検証 (Kura 準拠)
-    secret_candidate = x_gateway_secret or authorization
+    # 2. Gateway 共有シークレットの検証 (Kura 準拠: GATEWAY_SECRET_HEADER で指定されたカスタムヘッダーも参照)
+    import portico.api.deps as _deps
+
+    configured_header = getattr(_deps, "GATEWAY_SECRET_HEADER", GATEWAY_SECRET_HEADER) or "X-Gateway-Secret"
+    custom_header_val = request.headers.get(configured_header) if request is not None else None
+    secret_candidate = custom_header_val or x_gateway_secret or authorization
     if not INSECURE_NO_GATEWAY_AUTH and not verify_gateway_secret(secret_candidate):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Unauthorized: Missing or invalid gateway shared secret ({GATEWAY_SECRET_HEADER})",
+            detail=f"Unauthorized: Missing or invalid gateway shared secret ({configured_header})",
         )
 
     resolved_tenant = (x_tenant_id or tenant_id or DEFAULT_TENANT_ID).strip()

@@ -167,3 +167,24 @@ def test_request_id_middleware_generates_and_propagates():
     res_custom = client.get("/livez", headers={"X-Request-ID": "req-custom-12345"})
     assert res_custom.status_code == 200
     assert res_custom.headers.get("x-request-id") == "req-custom-12345"
+
+
+def test_custom_gateway_secret_header_and_insecure_warning(monkeypatch, caplog):
+    """GATEWAY_SECRET_HEADER カスタムヘッダーの実参照と INSECURE_NO_GATEWAY_AUTH 警告ログ出力"""
+    import logging
+
+    import portico.core.config as cfg
+
+    monkeypatch.setattr("portico.core.config.INSECURE_NO_GATEWAY_AUTH", False)
+    monkeypatch.setattr("portico.api.deps.INSECURE_NO_GATEWAY_AUTH", False)
+    monkeypatch.setattr("portico.core.config.GATEWAY_SHARED_SECRET", "custom-gw-secret-0123456789abcdef")
+    monkeypatch.setattr("portico.api.deps.GATEWAY_SECRET_HEADER", "X-Custom-Gateway-Auth")
+
+    assert client.get("/v1/servers").status_code == 401
+    resp_ok = client.get("/v1/servers", headers={"X-Custom-Gateway-Auth": "custom-gw-secret-0123456789abcdef"})
+    assert resp_ok.status_code == 200
+
+    monkeypatch.setattr(cfg, "INSECURE_NO_GATEWAY_AUTH", True)
+    with caplog.at_level(logging.WARNING, logger="portico.core.config"):
+        cfg.validate_gateway_auth_config()
+    assert any("INSECURE_NO_GATEWAY_AUTH is enabled" in r.message for r in caplog.records)

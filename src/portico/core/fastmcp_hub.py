@@ -49,8 +49,8 @@ def get_current_mcp_context() -> tuple[str, list[str] | None, RequestContext]:
         ctx = request_ctx.get()
         req = getattr(ctx, "request", None)
         if req is not None:
-            # 認証ヘッダーの取得
-            gw_secret = req.headers.get("x-gateway-secret") or req.headers.get("authorization")
+            # 認証ヘッダーの取得 (GATEWAY_SECRET_HEADER で指定されたカスタムヘッダーを優先)
+            gw_secret = req.headers.get(GATEWAY_SECRET_HEADER.lower()) or req.headers.get("x-gateway-secret") or req.headers.get("authorization")
             h_tenant = req.headers.get("x-tenant-id")
             q_tenant = req.query_params.get("tenant_id")
             h_user = req.headers.get("x-user-id")

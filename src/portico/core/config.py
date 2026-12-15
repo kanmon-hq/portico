@@ -4,7 +4,10 @@ MCP Gateway — 設定管理モジュール
 
 from __future__ import annotations
 
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 ENVIRONMENT = os.getenv("ENVIRONMENT", os.getenv("ENV", "development")).lower()
 ALLOW_LOCAL_MCP_SERVERS = os.getenv(
@@ -130,6 +133,11 @@ def validate_gateway_auth_config() -> None:
     INSECURE_NO_GATEWAY_AUTH=false かつシークレット未設定の場合は起動を拒否する。
     """
     if INSECURE_NO_GATEWAY_AUTH:
+        logger.warning("================================================================================")
+        logger.warning("[SECURITY] INSECURE_NO_GATEWAY_AUTH is enabled.")
+        logger.warning("[SECURITY] Gateway shared secret verification is DISABLED.")
+        logger.warning("[SECURITY] Do NOT use this setting in production environments!")
+        logger.warning("================================================================================")
         return
 
     valid_secrets = get_valid_gateway_secrets()
