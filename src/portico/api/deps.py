@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import secrets
 
-from fastapi import Depends, Header, HTTPException, Query, status
+from fastapi import Depends, Header, HTTPException, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from portico.core.config import (
@@ -55,6 +55,7 @@ def verify_gateway_secret(secret_value: str | None) -> bool:
 
 
 async def get_request_context(
+    request: Request,
     x_gateway_secret: str | None = Header(None, alias="X-Gateway-Secret"),
     authorization: str | None = Header(None, alias="Authorization"),
     x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
@@ -101,7 +102,8 @@ async def get_request_context(
     resolved_user = (x_user_id or user_id or "").strip() or None
     is_proxied = bool(x_tenant_id and x_key_id)
 
-    resolved_request_id = x_request_id.strip() if x_request_id and x_request_id.strip() else None
+    state_request_id = getattr(request.state, "request_id", None) if request is not None else None
+    resolved_request_id = x_request_id.strip() if x_request_id and x_request_id.strip() else (str(state_request_id).strip() if state_request_id else None)
     resolved_idempotency = (idempotency_key or x_idempotency_key or "").strip() or None
     resolved_workflow_id = (x_workflow_execution_id or x_workflow_run_id or "").strip() or None
 

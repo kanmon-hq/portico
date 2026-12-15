@@ -6,11 +6,12 @@ FastAPI アプリケーション エントリポイント
 from __future__ import annotations
 
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
@@ -81,17 +82,31 @@ resolved_openapi_url = _resolve_url(OPENAPI_PATH)
 resolved_docs_url = _resolve_url(DOCS_PATH)
 resolved_scalar_url = _resolve_url(SCALAR_URL)
 
-app = FastAPI(
-    title="Portico — MCP Gateway",
-    description="SaaS ツール連携および外部 MCP サーバーの統合ハブ・実行ゲートウェイ。",
-    version="0.1.0",
-    root_path=ROOT_PATH,
-    lifespan=lifespan,
-    docs_url=None,
-    redoc_url=_resolve_url(REDOC_URL),
-    openapi_url=resolved_openapi_url,
-    responses=COMMON_RESPONSES,
-)
+_app_kwargs: dict[str, Any] = {
+    "title": "Portico — MCP Gateway",
+    "description": "SaaS ツール連携および外部 MCP サーバーの統合ハブ・実行ゲートウェイ。",
+    "version": "0.1.0",
+    "lifespan": lifespan,
+    "docs_url": None,
+    "redoc_url": _resolve_url(REDOC_URL),
+    "openapi_url": resolved_openapi_url,
+    "responses": COMMON_RESPONSES,
+}
+if ROOT_PATH:
+    _app_kwargs["root_path"] = ROOT_PATH
+
+app = FastAPI(**_app_kwargs)
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    """全 HTTP リクエストに X-Request-ID を自動生成・透過付与し、レスポンスヘッダーへ返却する。"""
+    req_id = (request.headers.get("X-Request-ID") or "").strip() or str(uuid.uuid4())
+    request.state.request_id = req_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    return response
+
 
 if CORS_ALLOWED_ORIGINS:
     app.add_middleware(

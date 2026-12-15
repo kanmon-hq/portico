@@ -155,3 +155,15 @@ def test_cors_disabled_by_default_and_enabled_when_configured(monkeypatch):
 
     monkeypatch.undo()
     importlib.reload(main_mod)
+
+
+def test_request_id_middleware_generates_and_propagates():
+    """X-Request-ID 未指定時は UUID を自動生成し、指定時はそのままレスポンスヘッダーへ返却すること"""
+    res_auto = client.get("/livez")
+    assert res_auto.status_code == 200
+    auto_id = res_auto.headers.get("x-request-id")
+    assert auto_id and len(auto_id) >= 32
+
+    res_custom = client.get("/livez", headers={"X-Request-ID": "req-custom-12345"})
+    assert res_custom.status_code == 200
+    assert res_custom.headers.get("x-request-id") == "req-custom-12345"
