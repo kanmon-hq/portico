@@ -218,6 +218,7 @@ Server deletion cascades to delete all associated `user_credentials` for `(tenan
 | :--- | :--- | :--- | :--- |
 | `ENVIRONMENT` | `ENV` | `development` | `development` \| `production` |
 | `LOG_LEVEL` | — | `INFO` | `DEBUG` \| `INFO` \| `WARNING` \| `ERROR` |
+| `CORS_ALLOWED_ORIGINS` | — | `""` | Comma-separated allowed origins or `*`; disabled when empty |
 | `ROOT_PATH` | — | `/gateway` | FastAPI `root_path` (`compose.yaml` overrides to `""`) |
 | `OPENAPI_PATH` | — | `/openapi.json` | Empty/`none`/`false`/`null` disables |
 | `DOCS_PATH` | — | `None` | Swagger UI path |

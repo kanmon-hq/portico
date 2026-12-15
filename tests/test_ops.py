@@ -98,3 +98,38 @@ def test_scalar_docs_endpoint(monkeypatch):
     # クリーンアップ: 元に戻して再度リロード
     monkeypatch.undo()
     importlib.reload(main_mod)
+
+
+def test_cors_disabled_by_default_and_enabled_when_configured(monkeypatch):
+    """CORS_ALLOWED_ORIGINS 未設定時は CORS 無効、設定時は指定オリジンを許可すること"""
+    import importlib
+
+    import portico.core.config as config
+    import portico.main as main_mod
+
+    # 1. デフォルト無効
+    res_default = client.options(
+        "/livez",
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in res_default.headers
+
+    # 2. オリジン指定有効化
+    monkeypatch.setattr(config, "CORS_ALLOWED_ORIGINS", ["http://localhost:5173"])
+    reloaded = importlib.reload(main_mod)
+    cors_client = TestClient(reloaded.app)
+    res_allowed = cors_client.options(
+        "/livez",
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
+    )
+    assert res_allowed.status_code == 200
+    assert res_allowed.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+    res_denied = cors_client.options(
+        "/livez",
+        headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in res_denied.headers
+
+    monkeypatch.undo()
+    importlib.reload(main_mod)

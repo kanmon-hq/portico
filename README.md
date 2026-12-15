@@ -416,6 +416,7 @@ EXTERNAL_MCP_TIMEOUT_SECONDS=5.0
 | :--- | :--- | :--- | :---: | :--- |
 | `ENVIRONMENT` | `ENV` | `development` | No | Runtime environment (`development` or `production`). Controls Fail-Fast security checks and defaults. |
 | `LOG_LEVEL` | — | `INFO` | No | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+| `CORS_ALLOWED_ORIGINS` | — | `""` | No | Comma-separated allowed CORS origins or `*`. Disabled when empty. |
 | `ROOT_PATH` | — | `/gateway` | No | ASGI `root_path` when deployed behind a reverse proxy (`compose.yaml` sets `""`). |
 | `OPENAPI_PATH` | — | `/openapi.json` | No | OpenAPI 3.1 JSON path. Set to `""`, `none`, `false`, or `null` to disable. |
 | `DOCS_PATH` | — | *(disabled)* | No | Swagger UI path (e.g., `/docs`). |

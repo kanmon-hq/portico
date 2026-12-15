@@ -11,10 +11,12 @@ from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
 from portico.api.router import gateway_router
 from portico.core.config import (
+    CORS_ALLOWED_ORIGINS,
     DOCS_PATH,
     LOG_LEVEL,
     OPENAPI_PATH,
@@ -89,6 +91,30 @@ app = FastAPI(
     openapi_url=resolved_openapi_url,
     responses=COMMON_RESPONSES,
 )
+
+if CORS_ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ALLOWED_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "X-Admin-Secret",
+            "X-Gateway-Secret",
+            "X-Tenant-ID",
+            "X-Service-ID",
+            "X-User-ID",
+            "X-Scopes",
+            "X-Scope",
+            "X-Request-ID",
+            "Idempotency-Key",
+            "X-Idempotency-Key",
+            "Content-Type",
+            "Accept",
+        ],
+        max_age=86400,
+    )
 
 
 if resolved_scalar_url and resolved_openapi_url:

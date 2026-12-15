@@ -208,6 +208,7 @@ portico/
 | `ALLOW_LOCAL_MCP_SERVERS` | `true` (dev) / `false` (prod) | 任意 | ローカル / プライベート IP への外部 MCP サーバー登録可否 (SSRF 防御) |
 | `MOCK_EXTERNAL_APIS` | `true` (dev) / `false` (prod) | 任意 | `true` の場合、実 SaaS を呼ばずにモック応答を返却 |
 | `LOG_LEVEL` | `INFO` | 任意 | ログ出力レベル (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `CORS_ALLOWED_ORIGINS` | *(無効)* | 任意 | CORS 許可オリジン（カンマ区切りまたは `*`。空文字で無効） |
 | `ROOT_PATH` | `/gateway` | 任意 | リバースプロキシ配下運用のためのルートパス |
 | `OPENAPI_PATH` | `/openapi.json` | 任意 | OpenAPI 3.1 仕様エンドポイントパス (空文字等で無効化可) |
 | `DOCS_PATH` | *(無効)* | 任意 | Swagger UI ドキュメントパス (例: `/docs`) |

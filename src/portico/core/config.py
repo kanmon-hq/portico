@@ -27,6 +27,23 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY")
 ADMIN_API_KEY_PREVIOUS = os.getenv("ADMIN_API_KEY_PREVIOUS")
 
+
+def parse_cors_allowed_origins(raw: str) -> list[str]:
+    """カンマ区切りの許可オリジン文字列を正規化・重複除去して返す (空なら CORS 無効)。"""
+    origins: list[str] = []
+    for part in raw.split(","):
+        v = part.strip()
+        if not v:
+            continue
+        if v != "*":
+            v = v.rstrip("/")
+        if v and v not in origins:
+            origins.append(v)
+    return origins
+
+
+CORS_ALLOWED_ORIGINS: list[str] = parse_cors_allowed_origins(os.getenv("CORS_ALLOWED_ORIGINS", ""))
+
 # ── プライベート接続許可リスト (VPC内 MCP 連携用) ──────────────────────────
 ALLOWED_PRIVATE_NETWORKS: list[str] = [n.strip() for n in os.getenv("ALLOWED_PRIVATE_NETWORKS", "").split(",") if n.strip()]
 ALLOWED_PRIVATE_HOSTS: list[str] = [h.strip().lower() for h in os.getenv("ALLOWED_PRIVATE_HOSTS", "").split(",") if h.strip()]
