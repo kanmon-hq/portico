@@ -70,3 +70,11 @@ Desktop.ini
 
 # Playwright MCP
 .playwright-mcp/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
