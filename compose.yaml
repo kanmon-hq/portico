@@ -21,6 +21,7 @@ services:
       CACHE_L1_TTL_SECONDS: ${CACHE_L1_TTL_SECONDS:-30}
       CACHE_L2_TTL_SECONDS: ${CACHE_L2_TTL_SECONDS:-300}
       ROOT_PATH: ${ROOT_PATH:-}
+      OPENAPI_PATH: ${OPENAPI_PATH:-/openapi.json}
       DOCS_PATH: ${DOCS_PATH:-/docs}
       REDOC_URL: ${REDOC_URL:-/redoc}
       SCALAR_URL: ${SCALAR_URL:-/scalar}

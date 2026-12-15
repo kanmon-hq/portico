@@ -1,8 +1,10 @@
 """
-システム・運用系エンドポイント (/health, /health/live, /health/ready, /livez, /readyz, /metrics) のテスト
+システム・運用系エンドポイント (/healthz, /livez, /readyz, /metrics, OpenAPI/Docs, CORS) のテスト
 """
 
 from __future__ import annotations
+
+import importlib
 
 from fastapi.testclient import TestClient
 
@@ -12,53 +14,75 @@ client = TestClient(app)
 
 
 def test_healthz():
-    """基本ヘルスチェック /healthz が 200 OK を返し、旧パス /health は 404 となること"""
+    """総合ヘルスチェック /healthz が DB 疎通込みで 200 OK を返し、旧パス /health は 404 となること"""
     res = client.get("/healthz")
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "ok"
     assert data["service"] == "portico"
+    assert data["database"] == "connected"
     assert "mock" in data
 
     res_old = client.get("/health")
     assert res_old.status_code == 404
 
 
+def test_healthz_unhealthy_returns_503(monkeypatch):
+    """ストレージ疎通失敗時は /healthz も 503 を返すこと"""
+
+    async def _fail_ping() -> bool:
+        return False
+
+    monkeypatch.setattr("portico.api.routes.ops.ping_storage", _fail_ping)
+    res = client.get("/healthz")
+    assert res.status_code == 503
+
+
 def test_liveness():
-    """Liveness プローブ (/livez) が 200 OK を返し、旧パス (/health/live) は 404 となること"""
+    """Liveness プローブ (/livez) が status=alive, service=portico で 200 OK を返し、旧パスは 404 となること"""
     res = client.get("/livez")
     assert res.status_code == 200
-    assert res.json()["status"] == "ok"
+    assert res.json()["status"] == "alive"
+    assert res.json()["service"] == "portico"
 
     res_old = client.get("/health/live")
     assert res_old.status_code == 404
 
 
 def test_readiness():
-    """Readiness プローブ (/readyz) が 200 OK を返し、旧パス (/health/ready) は 404 となること"""
+    """Readiness プローブ (/readyz) が status=ready, database=connected で 200 OK を返し、旧パスは 404 となること"""
     res = client.get("/readyz")
     assert res.status_code == 200
-    assert res.json()["status"] == "ok"
+    data = res.json()
+    assert data["status"] == "ready"
+    assert data["service"] == "portico"
+    assert data["database"] == "connected"
 
     res_old = client.get("/health/ready")
     assert res_old.status_code == 404
 
 
-def test_metrics():
-    """Prometheus 互換メトリクス /metrics が 200 OK かつテキスト形式で返ること"""
+def test_metrics(monkeypatch):
+    """Prometheus 互換メトリクス /metrics がストレージ疎通に応じて portico_ready を反映すること"""
     res = client.get("/metrics")
     assert res.status_code == 200
     assert "text/plain" in res.headers.get("content-type", "")
     assert "portico_up 1" in res.text
+    assert "portico_ready 1" in res.text
+
+    async def _fail_ping() -> bool:
+        return False
+
+    monkeypatch.setattr("portico.api.routes.ops.ping_storage", _fail_ping)
+    res_down = client.get("/metrics")
+    assert res_down.status_code == 200
+    assert "portico_ready 0" in res_down.text
 
 
-def test_openapi():
-    """OpenAPI 仕様 JSON が 200 OK で返ること"""
-    res = client.get("/openapi.json")
-    assert res.status_code == 200
-    data = res.json()
-    assert "openapi" in data
-    assert data["info"]["title"] == "Portico — MCP Gateway"
+def test_openapi_and_docs_disabled_by_default():
+    """既定では OPENAPI_PATH / DOCS_PATH が空 (無効) で 404 を返すこと"""
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/docs").status_code == 404
 
 
 def test_resolve_url_helper():
@@ -74,47 +98,45 @@ def test_resolve_url_helper():
     assert _resolve_url("/custom/openapi.json") == "/custom/openapi.json"
 
 
-def test_scalar_docs_endpoint(monkeypatch):
-    """SCALAR_URL が設定されている場合、Scalar API Reference HTML が 200 OK で返ること"""
-    import importlib
-
+def test_docs_and_scalar_endpoints_when_enabled(monkeypatch):
+    """OPENAPI_PATH と DOCS_PATH が設定されている場合、OpenAPI JSON と Scalar UI が 200 OK で返ること"""
     import portico.core.config as config
     import portico.main as main_mod
 
+    monkeypatch.setattr(config, "DOCS_PATH", "/docs")
     monkeypatch.setattr(config, "SCALAR_URL", "/scalar")
     monkeypatch.setattr(config, "OPENAPI_PATH", "/openapi.json")
     monkeypatch.setattr(config, "ROOT_PATH", "/gateway")
 
-    # リロードして Scalar ルートを登録
     reloaded_main = importlib.reload(main_mod)
     test_client = TestClient(reloaded_main.app)
 
-    res = test_client.get("/scalar")
-    assert res.status_code == 200
-    assert "text/html" in res.headers.get("content-type", "")
-    assert "@scalar/api-reference" in res.text
-    assert "/gateway/openapi.json" in res.text
+    res_oa = test_client.get("/openapi.json")
+    assert res_oa.status_code == 200
+    assert res_oa.json()["info"]["title"] == "Portico — MCP Gateway"
 
-    # クリーンアップ: 元に戻して再度リロード
+    for path in ("/docs", "/scalar"):
+        res = test_client.get(path)
+        assert res.status_code == 200
+        assert "text/html" in res.headers.get("content-type", "")
+        assert "@scalar/api-reference" in res.text
+        assert "/gateway/openapi.json" in res.text
+
     monkeypatch.undo()
     importlib.reload(main_mod)
 
 
 def test_cors_disabled_by_default_and_enabled_when_configured(monkeypatch):
     """CORS_ALLOWED_ORIGINS 未設定時は CORS 無効、設定時は指定オリジンを許可すること"""
-    import importlib
-
     import portico.core.config as config
     import portico.main as main_mod
 
-    # 1. デフォルト無効
     res_default = client.options(
         "/livez",
         headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
     )
     assert "access-control-allow-origin" not in res_default.headers
 
-    # 2. オリジン指定有効化
     monkeypatch.setattr(config, "CORS_ALLOWED_ORIGINS", ["http://localhost:5173"])
     reloaded = importlib.reload(main_mod)
     cors_client = TestClient(reloaded.app)

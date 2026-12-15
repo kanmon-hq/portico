@@ -16,9 +16,9 @@ MOCK_EXTERNAL_APIS = os.getenv(
     "true" if ENVIRONMENT != "production" else "false",
 ).lower() in ("true", "1", "yes")
 
-ROOT_PATH = os.getenv("ROOT_PATH", "/gateway")
-OPENAPI_PATH = os.getenv("OPENAPI_PATH", "/openapi.json")
-DOCS_PATH = os.getenv("DOCS_PATH")
+ROOT_PATH = os.getenv("ROOT_PATH", "")
+OPENAPI_PATH = os.getenv("OPENAPI_PATH", "")
+DOCS_PATH = os.getenv("DOCS_PATH", "")
 REDOC_URL = os.getenv("REDOC_URL")
 SCALAR_URL = os.getenv("SCALAR_URL", os.getenv("SCALAR_DOCS_URL"))
 MAX_SERVERS_PER_TENANT = int(os.getenv("MAX_SERVERS_PER_TENANT", "50"))

@@ -78,6 +78,7 @@ def _resolve_url(url: str | None) -> str | None:
 
 
 resolved_openapi_url = _resolve_url(OPENAPI_PATH)
+resolved_docs_url = _resolve_url(DOCS_PATH)
 resolved_scalar_url = _resolve_url(SCALAR_URL)
 
 app = FastAPI(
@@ -86,7 +87,7 @@ app = FastAPI(
     version="0.1.0",
     root_path=ROOT_PATH,
     lifespan=lifespan,
-    docs_url=_resolve_url(DOCS_PATH),
+    docs_url=None,
     redoc_url=_resolve_url(REDOC_URL),
     openapi_url=resolved_openapi_url,
     responses=COMMON_RESPONSES,
@@ -117,12 +118,14 @@ if CORS_ALLOWED_ORIGINS:
     )
 
 
-if resolved_scalar_url and resolved_openapi_url:
+if resolved_openapi_url:
     _openapi_url: str = resolved_openapi_url
+    _scalar_paths: list[str] = []
+    for _p in (resolved_docs_url, resolved_scalar_url):
+        if _p and _p not in _scalar_paths:
+            _scalar_paths.append(_p)
 
-    @app.get(resolved_scalar_url, include_in_schema=False)
-    async def scalar_docs() -> HTMLResponse:
-        """Scalar API Reference ドキュメント UI を返却"""
+    def _render_scalar_html() -> HTMLResponse:
         spec_url = f"{ROOT_PATH.rstrip('/')}{_openapi_url}" if ROOT_PATH and ROOT_PATH != "/" and not _openapi_url.startswith("http") else _openapi_url
         html = f"""<!doctype html>
 <html>
@@ -142,6 +145,13 @@ if resolved_scalar_url and resolved_openapi_url:
 </html>
 """
         return HTMLResponse(content=html)
+
+    for _scalar_path in _scalar_paths:
+
+        @app.get(_scalar_path, include_in_schema=False)
+        async def scalar_docs() -> HTMLResponse:
+            """Scalar API Reference ドキュメント UI を返却"""
+            return _render_scalar_html()
 
 
 # ── Include REST APIs & Admin Routes ─────────────────────────────────

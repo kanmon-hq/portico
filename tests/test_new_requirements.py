@@ -292,8 +292,8 @@ def test_fargate_probes(test_client: TestClient):
     """/livez および /readyz のプローブ動作確認 (C-1)。"""
     live_resp = test_client.get("/livez")
     assert live_resp.status_code == 200
-    assert live_resp.json()["status"] == "ok"
+    assert live_resp.json()["status"] == "alive"
 
     ready_resp = test_client.get("/readyz")
     assert ready_resp.status_code == 200
-    assert ready_resp.json()["status"] == "ok"
+    assert ready_resp.json()["status"] == "ready"

@@ -219,9 +219,9 @@ Server deletion cascades to delete all associated `user_credentials` for `(tenan
 | `ENVIRONMENT` | `ENV` | `development` | `development` \| `production` |
 | `LOG_LEVEL` | — | `INFO` | `DEBUG` \| `INFO` \| `WARNING` \| `ERROR` |
 | `CORS_ALLOWED_ORIGINS` | — | `""` | Comma-separated allowed origins or `*`; disabled when empty |
-| `ROOT_PATH` | — | `/gateway` | FastAPI `root_path` (`compose.yaml` overrides to `""`) |
-| `OPENAPI_PATH` | — | `/openapi.json` | Empty/`none`/`false`/`null` disables |
-| `DOCS_PATH` | — | `None` | Swagger UI path |
+| `ROOT_PATH` | — | `""` | FastAPI `root_path` |
+| `OPENAPI_PATH` | — | `""` | Disabled when empty; e.g. `/openapi.json` |
+| `DOCS_PATH` | — | `""` | Scalar API Reference UI path (e.g. `/docs`); disabled when empty |
 | `REDOC_URL` | — | `None` | ReDoc UI path |
 | `SCALAR_URL` | `SCALAR_DOCS_URL` | `None` | Scalar UI path |
 | `GATEWAY_SHARED_SECRET` | — | `None` | Prod required, >= 32 chars unless `INSECURE_NO_GATEWAY_AUTH=true` |
