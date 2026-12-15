@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
+from portico.api.routes.ops import set_shutting_down
 from portico.cache.memory_cache import MemoryCache
 from portico.main import app
 from portico.storage.sqlite import SQLiteServerRepository
@@ -33,7 +34,9 @@ def reset_storage_and_cache(monkeypatch):
     cache = MemoryCache()
     monkeypatch.setattr("portico.storage.factory._storage_instance", repo)
     monkeypatch.setattr("portico.cache.factory._cache_instance", cache)
+    set_shutting_down(False)
     yield
+    set_shutting_down(False)
     cache._cache.clear()
     if repo._db is not None:
         with contextlib.suppress(Exception):

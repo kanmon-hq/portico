@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
 from portico.api.router import gateway_router
+from portico.api.routes.ops import set_shutting_down
 from portico.core.config import (
     CORS_ALLOWED_ORIGINS,
     DOCS_PATH,
@@ -45,11 +46,13 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Portico 起動時のリソース初期化（ストレージ初期化）とクリーンアップ。"""
     logger.info("🚀 Starting Portico — MCP Gateway")
+    set_shutting_down(False)
     validate_crypto_config()
     validate_gateway_auth_config()
     await init_storage()
     yield
     logger.info("🛑 Shutting down Portico")
+    set_shutting_down(True)
     await close_shared_http_client()
     await close_storage()
 

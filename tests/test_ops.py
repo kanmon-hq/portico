@@ -188,3 +188,17 @@ def test_custom_gateway_secret_header_and_insecure_warning(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger="portico.core.config"):
         cfg.validate_gateway_auth_config()
     assert any("INSECURE_NO_GATEWAY_AUTH is enabled" in r.message for r in caplog.records)
+
+
+def test_graceful_shutdown_returns_503_on_readyz_and_healthz():
+    """シャットダウン移行中は /readyz・/healthz が 503、/livez は 200、/metrics は portico_ready 0 となること"""
+    from portico.api.routes.ops import set_shutting_down
+
+    set_shutting_down(True)
+    try:
+        assert client.get("/livez").status_code == 200
+        assert client.get("/readyz").status_code == 503
+        assert client.get("/healthz").status_code == 503
+        assert "portico_ready 0" in client.get("/metrics").text
+    finally:
+        set_shutting_down(False)

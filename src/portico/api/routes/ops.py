@@ -15,6 +15,19 @@ from portico.storage.factory import ping_storage
 
 router = APIRouter(tags=["ops"])
 
+_shutting_down: bool = False
+
+
+def set_shutting_down(val: bool) -> None:
+    """Graceful Shutdown 移行フラグを更新する。True の間 /readyz・/healthz は 503 を返す。"""
+    global _shutting_down
+    _shutting_down = val
+
+
+def is_shutting_down() -> bool:
+    """Graceful Shutdown 移行中かどうかを返す。"""
+    return _shutting_down
+
 
 class GatewayHealthResponse(BaseModel):
     status: str = Field("ok", description="サービス稼働ステータス")
@@ -31,7 +44,12 @@ class ProbeResponse(BaseModel):
 
 @router.get("/healthz", response_model=GatewayHealthResponse)
 async def health():
-    """サービス全体の総合ヘルスチェック (ストレージ疎通検証付き)"""
+    """サービス全体の総合ヘルスチェック (ストレージ疎通・シャットダウン状態検証付き)"""
+    if is_shutting_down():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server is gracefully shutting down",
+        )
     is_ready = await ping_storage()
     if not is_ready:
         raise HTTPException(
@@ -49,7 +67,12 @@ async def liveness():
 
 @router.get("/readyz", response_model=ProbeResponse)
 async def readiness():
-    """Readiness probe (ストレージ疎通・リクエスト受付可能確認)"""
+    """Readiness probe (ストレージ疎通・シャットダウン状態確認)"""
+    if is_shutting_down():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server is gracefully shutting down",
+        )
     is_ready = await ping_storage()
     if not is_ready:
         raise HTTPException(
@@ -62,5 +85,5 @@ async def readiness():
 @router.get("/metrics", response_class=PlainTextResponse)
 async def metrics():
     """Prometheus 互換メトリクスエンドポイント (C-3: ADOT / CloudWatch へ収集)"""
-    ready_val = 1 if await ping_storage() else 0
+    ready_val = 0 if is_shutting_down() else (1 if await ping_storage() else 0)
     return f"# HELP portico_up Process availability\n# TYPE portico_up gauge\nportico_up 1\n# HELP portico_ready Storage readiness status\n# TYPE portico_ready gauge\nportico_ready {ready_val}\n"
