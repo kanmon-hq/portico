@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -17,9 +19,11 @@ class BaseResponseSchema(BaseModel):
 
 
 class ErrorResponse(BaseResponseSchema):
-    """共通エラーレスポンスモデル"""
+    """RFC 9457 (application/problem+json) 準拠の共通エラーレスポンスモデル"""
 
-    detail: str = Field(..., description="エラーメッセージまたは詳細情報")
+    title: str | None = Field(default=None, description="HTTP ステータスの短い要約 (RFC 9457)")
+    status: int | None = Field(default=None, description="HTTP ステータスコード (RFC 9457)")
+    detail: Any = Field(..., description="エラーメッセージまたは詳細情報")
 
 
 class ValidationErrorDetail(BaseModel):
@@ -31,6 +35,9 @@ class ValidationErrorDetail(BaseModel):
 
 
 class HTTPValidationError(BaseResponseSchema):
-    """HTTP 422 バリデーションエラーモデル"""
+    """HTTP 422 バリデーションエラーモデル (RFC 9457 準拠 + FastAPI detail 互換)"""
 
+    title: str = Field(default="Unprocessable Entity", description="HTTP ステータスの短い要約 (RFC 9457)")
+    status: int = Field(default=422, description="HTTP ステータスコード (RFC 9457)")
     detail: list[ValidationErrorDetail] = Field(..., description="バリデーションエラー詳細リスト")
+    errors: list[ValidationErrorDetail] | None = Field(default=None, description="RFC 9457 互換バリデーションエラー詳細リスト")

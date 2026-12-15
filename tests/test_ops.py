@@ -231,3 +231,33 @@ def test_prometheus_metrics_records_http_auth_and_tool_executions(monkeypatch):
     assert "portico_tool_execution_duration_seconds_count 2" in body
     # /metrics 自体は HTTP カウンターに計上しない
     assert 'path="/metrics"' not in body
+
+
+def test_rfc9457_problem_json_error_responses(monkeypatch):
+    """401 / 404 / 422 エラーが RFC 9457 (application/problem+json) 形式で返ること"""
+    monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", "test-admin-secret")
+
+    res_401 = client.get("/v1/admin/servers")
+    assert res_401.status_code == 401
+    assert res_401.headers["content-type"].startswith("application/problem+json")
+    body_401 = res_401.json()
+    assert body_401["status"] == 401
+    assert body_401["title"] == "Unauthorized"
+    assert "detail" in body_401
+
+    res_404 = client.get("/nonexistent-endpoint")
+    assert res_404.status_code == 404
+    assert res_404.headers["content-type"].startswith("application/problem+json")
+    body_404 = res_404.json()
+    assert body_404["status"] == 404
+    assert body_404["title"] == "Not Found"
+    assert "detail" in body_404
+
+    res_422 = client.post("/v1/servers", json={"invalid": True})
+    assert res_422.status_code == 422
+    assert res_422.headers["content-type"].startswith("application/problem+json")
+    body_422 = res_422.json()
+    assert body_422["status"] == 422
+    assert body_422["title"] == "Unprocessable Content" or body_422["title"] == "Unprocessable Entity"
+    assert isinstance(body_422["detail"], list)
+    assert body_422["errors"] == body_422["detail"]

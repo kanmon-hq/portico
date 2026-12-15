@@ -9,12 +9,16 @@ import logging
 import time
 import uuid
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from portico.api.router import gateway_router
 from portico.api.routes.ops import set_shutting_down
@@ -101,6 +105,44 @@ if ROOT_PATH:
     _app_kwargs["root_path"] = ROOT_PATH
 
 app = FastAPI(**_app_kwargs)
+
+
+def _status_phrase(code: int) -> str:
+    try:
+        return HTTPStatus(code).phrase
+    except ValueError:
+        return "Error"
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """RFC 9457 (application/problem+json) 形式で HTTP エラーを返却する（FastAPI 互換 detail を保持）。"""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "title": _status_phrase(exc.status_code),
+            "status": exc.status_code,
+            "detail": exc.detail,
+        },
+        headers=exc.headers,
+        media_type="application/problem+json",
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """RFC 9457 (application/problem+json) 形式で 422 バリデーションエラーを返却する。"""
+    errors = jsonable_encoder(exc.errors())
+    return JSONResponse(
+        status_code=422,
+        content={
+            "title": _status_phrase(422),
+            "status": 422,
+            "detail": errors,
+            "errors": errors,
+        },
+        media_type="application/problem+json",
+    )
 
 
 @app.middleware("http")
