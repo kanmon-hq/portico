@@ -22,6 +22,7 @@ from portico.core.config import (
     get_valid_gateway_secrets,
 )
 from portico.schemas.context import RequestContext
+from portico.services.metrics import record_auth_failure
 
 # モジュールレベル変数（monkeypatch互換）
 ADMIN_API_KEY: str | None = CONFIG_ADMIN_API_KEY
@@ -97,6 +98,7 @@ async def get_request_context(
     custom_header_val = request.headers.get(configured_header) if request is not None else None
     secret_candidate = custom_header_val or x_gateway_secret or authorization
     if not INSECURE_NO_GATEWAY_AUTH and not verify_gateway_secret(secret_candidate):
+        record_auth_failure("gateway")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Unauthorized: Missing or invalid gateway shared secret ({configured_header})",
@@ -166,6 +168,7 @@ async def require_admin_api_key(
                     valid_keys.append(k)
 
     if not valid_keys:
+        record_auth_failure("admin")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Admin API is disabled: ADMIN_API_KEY is not configured",
@@ -183,12 +186,14 @@ async def require_admin_api_key(
             provided = candidate
 
     if not provided:
+        record_auth_failure("admin")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized: Missing or invalid Authorization Bearer header",
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not any(secrets.compare_digest(provided, k) for k in valid_keys):
+        record_auth_failure("admin")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized: Invalid admin API key",

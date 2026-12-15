@@ -11,6 +11,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from portico.core.config import MOCK_EXTERNAL_APIS
+from portico.services.metrics import render_prometheus_metrics
 from portico.storage.factory import ping_storage
 
 router = APIRouter(tags=["ops"])
@@ -86,4 +87,4 @@ async def readiness():
 async def metrics():
     """Prometheus 互換メトリクスエンドポイント (C-3: ADOT / CloudWatch へ収集)"""
     ready_val = 0 if is_shutting_down() else (1 if await ping_storage() else 0)
-    return f"# HELP portico_up Process availability\n# TYPE portico_up gauge\nportico_up 1\n# HELP portico_ready Storage readiness status\n# TYPE portico_ready gauge\nportico_ready {ready_val}\n"
+    return render_prometheus_metrics(ready_val)

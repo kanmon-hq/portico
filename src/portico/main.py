@@ -6,6 +6,7 @@ FastAPI アプリケーション エントリポイント
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -30,6 +31,7 @@ from portico.core.config import (
 from portico.core.fastmcp_hub import gateway_mcp
 from portico.schemas.error import ErrorResponse, HTTPValidationError
 from portico.services.crypto import validate_crypto_config
+from portico.services.metrics import record_http_request
 from portico.services.server_service import close_shared_http_client
 from portico.storage.factory import close_storage, init_storage
 
@@ -103,12 +105,32 @@ app = FastAPI(**_app_kwargs)
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    """全 HTTP リクエストに X-Request-ID を自動生成・透過付与し、レスポンスヘッダーへ返却する。"""
+    """全 HTTP リクエストに X-Request-ID を自動生成・透過付与し、メトリクスを記録する。"""
     req_id = (request.headers.get("X-Request-ID") or "").strip() or str(uuid.uuid4())
     request.state.request_id = req_id
-    response = await call_next(request)
-    response.headers["X-Request-ID"] = req_id
-    return response
+    start = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response.headers["X-Request-ID"] = req_id
+        return response
+    finally:
+        raw_path = request.url.path
+        if raw_path != "/metrics":
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", None)
+            if route_path and not raw_path.startswith(route_path.split("{", 1)[0]):
+                route_segs = [s for s in route_path.split("/") if s]
+                raw_segs = [s for s in raw_path.split("/") if s]
+                if len(raw_segs) > len(route_segs):
+                    prefix = "/" + "/".join(raw_segs[: len(raw_segs) - len(route_segs)])
+                    metric_path = prefix + route_path
+                else:
+                    metric_path = raw_path
+            else:
+                metric_path = route_path or raw_path
+            record_http_request(request.method, metric_path, status_code, time.perf_counter() - start)
 
 
 if CORS_ALLOWED_ORIGINS:

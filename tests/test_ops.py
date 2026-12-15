@@ -202,3 +202,32 @@ def test_graceful_shutdown_returns_503_on_readyz_and_healthz():
         assert "portico_ready 0" in client.get("/metrics").text
     finally:
         set_shutting_down(False)
+
+
+def test_prometheus_metrics_records_http_auth_and_tool_executions(monkeypatch):
+    """HTTP リクエスト・認証失敗・ツール実行の各メトリクスが /metrics に記録されること"""
+    from portico.services.metrics import record_tool_execution, reset_metrics
+
+    reset_metrics()
+    monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", "test-admin-secret")
+
+    # HTTP 200 リクエスト
+    assert client.get("/livez").status_code == 200
+    # Admin 認証失敗
+    assert client.get("/v1/admin/servers").status_code == 401
+    # ツール実行メトリクス記録
+    record_tool_execution(success=True, duration_seconds=0.042)
+    record_tool_execution(success=False, duration_seconds=0.15)
+
+    res = client.get("/metrics")
+    assert res.status_code == 200
+    body = res.text
+    assert 'portico_http_requests_total{method="GET",path="/livez",status="200"} 1' in body
+    assert 'portico_http_requests_total{method="GET",path="/v1/admin/servers",status="401"} 1' in body
+    assert 'portico_http_request_duration_seconds_count{method="GET",path="/livez"} 1' in body
+    assert 'portico_auth_failures_total{type="admin"} 1' in body
+    assert 'portico_tool_executions_total{status="success"} 1' in body
+    assert 'portico_tool_executions_total{status="error"} 1' in body
+    assert "portico_tool_execution_duration_seconds_count 2" in body
+    # /metrics 自体は HTTP カウンターに計上しない
+    assert 'path="/metrics"' not in body

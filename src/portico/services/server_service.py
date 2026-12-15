@@ -42,6 +42,7 @@ from portico.services.crypto import (
     decrypt_auth_config,
     encrypt_auth_config,
 )
+from portico.services.metrics import record_tool_execution
 from portico.services.url_validator import validate_mcp_url_async
 from portico.storage.factory import get_server_repository
 
@@ -1306,7 +1307,9 @@ async def dispatch_tool_call(
         err_detail = str(exc.detail)
         raise
     finally:
-        duration_ms = (time.perf_counter() - start_time) * 1000
+        elapsed_sec = time.perf_counter() - start_time
+        duration_ms = elapsed_sec * 1000
+        record_tool_execution(success=success, duration_seconds=elapsed_sec)
         ctx = context or RequestContext(tenant_id=tenant_id)
         log_tool_execution(
             tool_name=tool_name,
