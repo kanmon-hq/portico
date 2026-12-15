@@ -15,7 +15,7 @@ This directory (`docs/`) contains the internal architecture specifications, Fast
 | **03** | [Reference Demo Tools Specification (Archived)](03_builtin_tools_implementation.md) | Historical PoC reference spec (Slack / Google Workspace) and `MOCK_EXTERNAL_APIS` behavior |
 | **04** | [External Custom MCP Server Management & Dynamic Dispatch](04_custom_server_dispatch.md) | External MCP server CRUD (`/v1/servers`), SSRF validation, parallel tool aggregation, and Streamable HTTP dispatch |
 | **05** | [Per-User Authorization & OAuth B-1 Flow](05_user_auth_and_oauth_flow.md) | `credential_scope` (`tenant`/`user`), `tool_scopes`, Pattern B-1 OAuth 2.0 + MCP OAuth 2.1 Discovery/DCR, and PAT vaulting |
-| **06** | [Zero-Downtime Secret Rotation Runbook](operation_secret_rotation.md) | Rotating `GATEWAY_SHARED_SECRET` and `INTERNAL_API_KEY` without downtime using AWS Secrets Manager & ECS Fargate |
+| **06** | [Zero-Downtime Secret Rotation Runbook](operation_secret_rotation.md) | Rotating `GATEWAY_SHARED_SECRET` and `ADMIN_API_KEY` without downtime using AWS Secrets Manager & ECS Fargate |
 
 ---
 

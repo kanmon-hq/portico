@@ -127,7 +127,7 @@ MCP Gateway が利用する環境変数一覧。
 | `CACHE_LAYER` | `two_tier` / `memory` | 任意 | キャッシュ階層 (`two_tier` / `memory` / `valkey` / `none`) |
 | `VALKEY_URL` | `redis://localhost:6379/0` | 任意 | 分散キャッシュ Valkey / Redis 接続 URL |
 | `SECRET_ENCRYPTION_KEY` | *(未設定時ランダム生成)* | 本番必須 | 外部サーバー認証情報暗号化キー (AES-256) |
-| `INTERNAL_API_KEY` | *(未設定時無効)* | 推奨 | 内部サービス専用 API の Bearer 認証キー (`Authorization: Bearer <INTERNAL_API_KEY>`) |
+| `ADMIN_API_KEY` | *(未設定時無効)* | 推奨 | 内部サービス専用 API の Bearer 認証キー (`Authorization: Bearer <ADMIN_API_KEY>`) |
 | `DEFAULT_TENANT_ID` | `tenant_default` | 任意 | テナント未指定時の既定テナント ID |
 | `ALLOW_LOCAL_MCP_SERVERS` | `true` (dev) / `false` (prod) | 任意 | ローカル / プライベート IP への外部 MCP サーバー登録可否 |
 | `MAX_SERVERS_PER_TENANT` | `50` | 任意 | テナント毎の外部 MCP サーバー登録上限数 |

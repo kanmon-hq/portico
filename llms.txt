@@ -50,7 +50,7 @@ curl -X POST http://localhost:8001/v1/tools/google_drive_mcp__list_files/call \
 - [02. Multi-Cloud Zero-Ops Storage & Two-Tier Cache](https://github.com/kanmon-hq/portico/blob/main/docs/02_mcp_database_schema.md): SQLite, DynamoDB, Firestore, and Cosmos DB partitioning, L1/L2 Valkey caching, and KMS envelope encryption.
 - [04. External Custom MCP Server Management & Dynamic Dispatch](https://github.com/kanmon-hq/portico/blob/main/docs/04_custom_server_dispatch.md): External MCP server registration, probing, namespacing, and Streamable HTTP dispatch.
 - [05. Per-User Authorization & OAuth B-1 Flow](https://github.com/kanmon-hq/portico/blob/main/docs/05_user_auth_and_oauth_flow.md): `credential_scope` (`tenant`/`user`), `tool_scopes`, Pattern B-1 OAuth 2.0 + MCP OAuth 2.1 Discovery/DCR, and PAT vaulting.
-- [06. Zero-Downtime Secret Rotation Runbook](https://github.com/kanmon-hq/portico/blob/main/docs/operation_secret_rotation.md): Rotating `GATEWAY_SHARED_SECRET` and `INTERNAL_API_KEY` without downtime.
+- [06. Zero-Downtime Secret Rotation Runbook](https://github.com/kanmon-hq/portico/blob/main/docs/operation_secret_rotation.md): Rotating `GATEWAY_SHARED_SECRET` and `ADMIN_API_KEY` without downtime.
 
 ## Configuration & Deployment
 

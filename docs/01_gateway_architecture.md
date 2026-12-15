@@ -31,7 +31,7 @@ flowchart TD
             SSE["MCP SSE<br/>• GET /v1/sse<br/>• POST /v1/messages"]
             TOOLS["Synchronous Tool REST<br/>• GET /v1/tools, POST /v1/tools/sync<br/>• POST /v1/tools/{name}/call, /v1/tools/execute"]
             MGMT["Server & OAuth B-1 REST<br/>• /v1/servers, /user-credentials<br/>• /oauth/authorize, /oauth/exchange"]
-            INT["Internal & Ops<br/>• DELETE /v1/internal/tenants/*<br/>• /livez, /readyz, /healthz, /metrics"]
+            INT["Internal & Ops<br/>• DELETE /v1/admin/tenants/*<br/>• /livez, /readyz, /healthz, /metrics"]
         end
 
         subgraph CoreServices["Core Services"]
@@ -77,7 +77,7 @@ Portico exposes both **MCP protocol** endpoints (for stateful MCP clients) and *
 3. **External MCP Server & Per-User Auth Management (`/v1/servers/*`)**:
    - Full CRUD (`GET`, `POST`, `PATCH`, `DELETE`), credential expiration metadata (`GET /v1/servers/credentials/expirations`), per-user PAT/API key management (`/user-credentials`), and Pattern B-1 OAuth 3LO (`/oauth/authorize`, `/oauth/exchange`).
 4. **Internal Cleanup & Operational Endpoints**:
-   - `/v1/internal/tenants/{tenant_id}` and `/v1/internal/tenants/{tenant_id}/users/{user_id}` protected by `Authorization: Bearer <INTERNAL_API_KEY>`.
+   - `/v1/admin/tenants/{tenant_id}` and `/v1/admin/tenants/{tenant_id}/users/{user_id}` protected by `Authorization: Bearer <ADMIN_API_KEY>`.
    - `/livez`, `/readyz`, `/healthz`, `/metrics`, `/openapi.json`, and optional `/docs`, `/redoc`, `/scalar`.
 
 ---
@@ -120,8 +120,8 @@ Core configuration variables loaded by `src/portico/core/config.py` and `src/por
 | `GATEWAY_SHARED_SECRET_PREVIOUS` | *(unset)* | Optional | Previous shared secret accepted during rotation |
 | `GATEWAY_SECRET_HEADER` | `X-Gateway-Secret` | Optional | Header name reported in auth error messages |
 | `INSECURE_NO_GATEWAY_AUTH` | `false` | Optional | Bypass shared secret check (`true` for local dev only) |
-| `INTERNAL_API_KEY` | *(unset)* | Recommended | Bearer token for `/v1/internal/*` cleanup APIs |
-| `INTERNAL_API_KEY_PREVIOUS` | *(unset)* | Optional | Previous internal API key for rotation |
+| `ADMIN_API_KEY` | *(unset)* | Recommended | Bearer token for `/v1/admin/*` cleanup APIs |
+| `ADMIN_API_KEY_PREVIOUS` | *(unset)* | Optional | Previous internal API key for rotation |
 | `CRYPTO_PROVIDER` | `auto` | Optional | Envelope encryption provider (`auto` / `kms` / `local`) |
 | `KMS_KEY_ID` | *(unset)* | **Prod*** | AWS KMS Key ID / ARN for envelope encryption |
 | `SECRET_ENCRYPTION_KEY` | *(dev salt)* | **Prod*** | Local AES-256-GCM master secret (required in prod if `KMS_KEY_ID` is unset) |

@@ -190,12 +190,12 @@ sequenceDiagram
 | `POST` | `/v1/servers/{server_id}/oauth/authorize` | Generate OAuth `authorize_url` and one-time `state` |
 | `POST` | `/v1/servers/{server_id}/oauth/exchange` | Validate `state`, exchange `code`, and store encrypted user tokens |
 
-### Internal Offboarding Endpoints (`Authorization: Bearer <INTERNAL_API_KEY>`)
+### Internal Offboarding Endpoints (`Authorization: Bearer <ADMIN_API_KEY>`)
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
-| `DELETE` | `/v1/internal/tenants/{tenant_id}/users/{user_id}` | Bulk-delete all per-user credentials for a departing user |
-| `DELETE` | `/v1/internal/tenants/{tenant_id}` | Delete all tenant servers and cascade-delete associated user credentials |
+| `DELETE` | `/v1/admin/tenants/{tenant_id}/users/{user_id}` | Bulk-delete all per-user credentials for a departing user |
+| `DELETE` | `/v1/admin/tenants/{tenant_id}` | Delete all tenant servers and cascade-delete associated user credentials |
 
 ---
 

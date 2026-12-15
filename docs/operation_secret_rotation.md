@@ -2,7 +2,7 @@
 
 **English** | [日本語](ja/operation_secret_rotation.md)
 
-This runbook describes how to rotate Portico's gateway shared secret (`GATEWAY_SHARED_SECRET`) and internal API key (`INTERNAL_API_KEY`) with **zero downtime** and **zero authentication errors**.
+This runbook describes how to rotate Portico's gateway shared secret (`GATEWAY_SHARED_SECRET`) and internal API key (`ADMIN_API_KEY`) with **zero downtime** and **zero authentication errors**.
 
 ---
 
@@ -13,9 +13,9 @@ Portico verifies incoming secrets against both the current and previous values s
 - **Gateway Shared Secret** (`X-Gateway-Secret` / `Authorization: Bearer`):
   - `GATEWAY_SHARED_SECRET`: Current primary secret (≥ 32 characters in production).
   - `GATEWAY_SHARED_SECRET_PREVIOUS`: Previous secret accepted during the transition window.
-- **Internal API Key** (`Authorization: Bearer` for `/v1/internal/*`):
-  - `INTERNAL_API_KEY`: Current primary internal API key.
-  - `INTERNAL_API_KEY_PREVIOUS`: Previous internal API key accepted during the transition window.
+- **Internal API Key** (`Authorization: Bearer` for `/v1/admin/*`):
+  - `ADMIN_API_KEY`: Current primary internal API key.
+  - `ADMIN_API_KEY_PREVIOUS`: Previous internal API key accepted during the transition window.
 
 ---
 
@@ -84,7 +84,7 @@ Once all callers have migrated:
 - `GATEWAY_SHARED_SECRET`: `$NEW_SECRET`
 - `GATEWAY_SHARED_SECRET_PREVIOUS`: *(unset / empty)*
 
-Trigger a final rolling deployment so only `$NEW_SECRET` is accepted. Repeat the same 4 steps with `INTERNAL_API_KEY` and `INTERNAL_API_KEY_PREVIOUS` when rotating internal cleanup credentials.
+Trigger a final rolling deployment so only `$NEW_SECRET` is accepted. Repeat the same 4 steps with `ADMIN_API_KEY` and `ADMIN_API_KEY_PREVIOUS` when rotating internal cleanup credentials.
 
 ---
 

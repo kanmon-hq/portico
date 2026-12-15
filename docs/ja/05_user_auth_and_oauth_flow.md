@@ -193,13 +193,13 @@ sequenceDiagram
 | `POST` | `/v1/servers/{server_id}/oauth/authorize` | OAuth 認可 URL (`authorize_url`, `state`) を発行 |
 | `POST` | `/v1/servers/{server_id}/oauth/exchange` | `code` + `state` を検証・トークン交換し `user_credentials` に保存 |
 
-### 内部管理 API（`/v1/internal` 配下、`INTERNAL_API_KEY` 必須）
+### 内部管理 API（`/v1/admin` 配下、`ADMIN_API_KEY` 必須）
 
 | Method | Path | 説明 |
 | --- | --- | --- |
-| `DELETE` | `/v1/internal/tenants/{tenant_id}/users/{user_id}` | ユーザー退職・退会時に該当ユーザーの全資格情報を一括削除 |
+| `DELETE` | `/v1/admin/tenants/{tenant_id}/users/{user_id}` | ユーザー退職・退会時に該当ユーザーの全資格情報を一括削除 |
 
-※ 既存の `DELETE /v1/internal/tenants/{tenant_id}` および `DELETE /v1/servers/{server_id}` 実行時も、紐づく `user_credentials` をカスケード削除する。
+※ 既存の `DELETE /v1/admin/tenants/{tenant_id}` および `DELETE /v1/servers/{server_id}` 実行時も、紐づく `user_credentials` をカスケード削除する。
 
 ### 既存 API へのレスポンス追加フィールド
 - **`GET /v1/servers`**: `credential_scope`, `tool_scopes`, `oauth_discovery`、および `X-User-ID` 指定時は `user_connected: bool | None` を含める。
@@ -253,7 +253,7 @@ sequenceDiagram
    - [ ] `services/audit.py`: `user_id` / `credential_scope` の記録追加
 4. **API ルート & テスト**
    - [ ] `api/routes/servers.py`: ユーザー資格情報 API・OAuth `authorize` / `exchange` API 追加
-   - [ ] `api/routes/internal.py`: `DELETE /v1/internal/tenants/{tenant_id}/users/{user_id}` 追加
+   - [ ] `api/routes/admin.py`: `DELETE /v1/admin/tenants/{tenant_id}/users/{user_id}` 追加
    - [ ] `tests/`: 単体・結合・セキュリティテスト（越境・`state` 改ざん・コンフリクト・フォールバック禁止・Discovery・リフレッシュ）
 5. **Portico UI**
    - [ ] `portico-ui`: `credential_scope` / `user-id` / 連携ステータス表示・操作対応

@@ -2,7 +2,7 @@
 
 [English](../operation_secret_rotation.md) | **日本語**
 
-本ドキュメントは、Portico (MCP Gateway) におけるゲートウェイ共有シークレット (`GATEWAY_SHARED_SECRET`) および内部 API キー (`INTERNAL_API_KEY`) を、ダウンタイムおよび認証エラーを一切発生させずに無停止でローテーションする手順を定義する。
+本ドキュメントは、Portico (MCP Gateway) におけるゲートウェイ共有シークレット (`GATEWAY_SHARED_SECRET`) および内部 API キー (`ADMIN_API_KEY`) を、ダウンタイムおよび認証エラーを一切発生させずに無停止でローテーションする手順を定義する。
 
 ---
 
@@ -14,8 +14,8 @@ Portico では「認証シークレットの無停止ローテーション方針
   - `GATEWAY_SHARED_SECRET`: 現在のメインシークレット
   - `GATEWAY_SHARED_SECRET_PREVIOUS`: 移行期間中に許容する直前の旧シークレット
 - **内部 API キー**:
-  - `INTERNAL_API_KEY`: 現在のメイン内部キー
-  - `INTERNAL_API_KEY_PREVIOUS`: 移行期間中に許容する直前の旧内部キー
+  - `ADMIN_API_KEY`: 現在のメイン内部キー
+  - `ADMIN_API_KEY_PREVIOUS`: 移行期間中に許容する直前の旧内部キー
 
 ---
 
