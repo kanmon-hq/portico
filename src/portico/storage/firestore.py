@@ -69,6 +69,17 @@ class FirestoreServerRepository(BaseServerRepository):
                 results.append(self._doc_to_dict(data))
         return results
 
+    async def list_all_servers(self) -> list[dict[str, Any]]:
+        client = self._get_client()
+        docs = [d async for d in client.collection(self.collection_name).stream()]
+        results: list[dict[str, Any]] = []
+        for d in docs:
+            data = d.to_dict()
+            if data is not None:
+                results.append(self._doc_to_dict(data))
+        results.sort(key=lambda s: (str(s.get("tenant_id") or ""), str(s.get("created_at") or "")))
+        return results
+
     async def get_server(self, tenant_id: str, server_id: str) -> dict[str, Any] | None:
         client = self._get_client()
         doc_id = f"{tenant_id}_{server_id}"

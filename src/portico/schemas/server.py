@@ -151,6 +151,7 @@ class ToolExecuteResponse(BaseModel):
 
 # P-7: 資格情報有効期限一覧アイテム (機密情報非返却)
 class CredentialExpirationItem(BaseModel):
+    tenant_id: str | None = Field(None, description="所属テナントID")
     server_id: str = Field(..., description="サーバーID")
     server_name: str = Field(..., description="サーバー名")
     auth_type: str = Field(..., description="認証種別")
@@ -214,3 +215,40 @@ class OAuthExchangeResponse(BaseModel):
     server_id: str
     user_id: str
     expires_at: str | None = None
+
+
+# ─── Admin API (/v1/admin/*) スキーマ ────────────────────────────────────
+
+
+class AdminServerCreateRequest(ServerCreateRequest):
+    """Admin API 用の外部 MCP サーバー登録リクエスト (POST /v1/admin/servers)。"""
+
+    tenant_id: str = Field(..., min_length=1, description="登録先テナントID")
+
+
+class AdminServerListResponse(BaseModel):
+    """Admin API 用の全テナント横断サーバー一覧レスポンス (GET /v1/admin/servers)。"""
+
+    servers: list[ServerResponse] = Field(default_factory=list, description="サーバー一覧")
+    next_cursor: str | None = Field(None, description="次ページ取得用カーソル")
+
+
+class AdminTenantSummary(BaseModel):
+    """Admin API 用のテナントサマリー。"""
+
+    tenant_id: str = Field(..., description="テナントID")
+    servers_count: int = Field(..., description="登録済み外部 MCP サーバー数")
+
+
+class AdminTenantListResponse(BaseModel):
+    """Admin API 用の登録済みテナント一覧レスポンス (GET /v1/admin/tenants)。"""
+
+    tenants: list[AdminTenantSummary] = Field(default_factory=list, description="テナント一覧")
+
+
+class AdminToolSyncResponse(BaseModel):
+    """Admin API 用のツールカタログ同期レスポンス (POST /v1/admin/tools/sync)。"""
+
+    status: str = Field("success", description="同期ステータス")
+    tenant_id: str | None = Field(None, description="対象テナントID (未指定時は全テナント)")
+    tools_count: int = Field(..., description="同期後のツール総数")

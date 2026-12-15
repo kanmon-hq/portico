@@ -79,6 +79,14 @@ class CosmosDBServerRepository(BaseServerRepository):
         items = [item async for item in container.query_items(query=query, parameters=parameters, partition_key=tenant_id)]
         return [self._item_to_dict(it) for it in items]
 
+    async def list_all_servers(self) -> list[dict[str, Any]]:
+        container = self._get_container()
+        query = "SELECT * FROM c WHERE NOT IS_DEFINED(c.doc_type) OR c.doc_type = 'server'"
+        items = [item async for item in container.query_items(query=query)]
+        servers = [self._item_to_dict(it) for it in items]
+        servers.sort(key=lambda s: (str(s.get("tenant_id") or ""), str(s.get("created_at") or "")))
+        return servers
+
     async def get_server(self, tenant_id: str, server_id: str) -> dict[str, Any] | None:
         container = self._get_container()
         doc_id = f"{tenant_id}_{server_id}"

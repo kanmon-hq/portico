@@ -137,6 +137,19 @@ class SQLiteServerRepository(BaseServerRepository):
             rows = await cursor.fetchall()
             return [self._row_to_dict(r) for r in rows]
 
+    async def list_all_servers(self) -> list[dict[str, Any]]:
+        conn = await self._get_conn()
+        async with conn.execute(
+            """
+            SELECT id, tenant_id, name, url, status, auth_type, encrypted_auth_config, scopes,
+                   credential_scope, tool_scopes, oauth_discovery, timeout_seconds, expires_at, created_at, updated_at
+            FROM portico_custom_servers
+            ORDER BY tenant_id ASC, created_at ASC;
+            """
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [self._row_to_dict(r) for r in rows]
+
     async def get_server(self, tenant_id: str, server_id: str) -> dict[str, Any] | None:
         conn = await self._get_conn()
         async with conn.execute(

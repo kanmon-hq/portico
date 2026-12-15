@@ -85,35 +85,36 @@ class TestDependencyInjection:
         assert len(data) >= 1
         assert data[0]["tenant_id"] == "tenant_default"
 
-    def test_internal_api_key_forbidden_when_missing_or_invalid(self, client: TestClient, monkeypatch):
-        """内部APIに不正または欠落した Authorization Bearer トークンを渡すと 401 または 403 となる。"""
-        monkeypatch.setattr("portico.api.deps.INTERNAL_API_KEY", "test-internal-key-12345")
+    def test_admin_api_key_forbidden_when_missing_or_invalid(self, client: TestClient, monkeypatch):
+        """管理APIに不正または欠落した Authorization Bearer トークンを渡すと 401 となる。"""
+        monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", "test-admin-key-12345")
 
-        resp_missing = client.delete("/v1/internal/tenants/t1")
+        resp_missing = client.delete("/v1/admin/tenants/t1")
         assert resp_missing.status_code == 401
 
         resp_invalid = client.delete(
-            "/v1/internal/tenants/t1",
+            "/v1/admin/tenants/t1",
             headers={"Authorization": "Bearer wrong-key"},
         )
-        assert resp_invalid.status_code == 403
+        assert resp_invalid.status_code == 401
 
-    def test_internal_api_key_disabled_when_not_configured(self, client: TestClient, monkeypatch):
-        """INTERNAL_API_KEY が未設定の場合は 401 で拒絶される。"""
-        monkeypatch.setattr("portico.api.deps.INTERNAL_API_KEY", None)
+    def test_admin_api_key_disabled_when_not_configured(self, client: TestClient, monkeypatch):
+        """ADMIN_API_KEY が未設定の場合は 401 で拒絶される。"""
+        monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", None)
+        monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY_PREVIOUS", None)
         resp = client.delete(
-            "/v1/internal/tenants/t1",
+            "/v1/admin/tenants/t1",
             headers={"Authorization": "Bearer any-key"},
         )
         assert resp.status_code == 401
 
-    def test_internal_api_key_authorized(self, client: TestClient, monkeypatch):
-        """正しい INTERNAL_API_KEY Bearer トークンで内部APIにアクセスできる。"""
-        test_key = "internal-secret-key-abcdef"
-        monkeypatch.setattr("portico.api.deps.INTERNAL_API_KEY", test_key)
+    def test_admin_api_key_authorized(self, client: TestClient, monkeypatch):
+        """正しい ADMIN_API_KEY Bearer トークンで管理APIにアクセスできる。"""
+        test_key = "admin-secret-key-abcdef"
+        monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", test_key)
 
         resp = client.delete(
-            "/v1/internal/tenants/tenant_clean",
+            "/v1/admin/tenants/tenant_clean",
             headers={"Authorization": f"Bearer {test_key}"},
         )
         assert resp.status_code == 200

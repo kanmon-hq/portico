@@ -110,17 +110,17 @@ def test_shared_secret_mismatch_rejected(client: TestClient, monkeypatch):
 
 def test_tenant_cleanup_idempotent_contract(client: TestClient, monkeypatch):
     """
-    DELETE /v1/internal/tenants/{tenant_id} の契約検証。
-    - INTERNAL_API_KEY 必須 (未認証時は 401/403)
+    DELETE /v1/admin/tenants/{tenant_id} の契約検証。
+    - ADMIN_API_KEY 必須 (未認証時は 401/403)
     - 複数回呼び出しても安全に 200 OK を返す (冪等性)
     """
-    test_key = "internal-master-key-xyz"
-    monkeypatch.setattr("portico.api.deps.INTERNAL_API_KEY", test_key)
+    test_key = "admin-master-key-xyz"
+    monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", test_key)
 
     headers = {"Authorization": f"Bearer {test_key}"}
 
     # 1 回目呼び出し (対象テナントクリーンアップ)
-    resp1 = client.delete("/v1/internal/tenants/tenant_cancel_test", headers=headers)
+    resp1 = client.delete("/v1/admin/tenants/tenant_cancel_test", headers=headers)
     assert resp1.status_code == 200
     data1 = resp1.json()
     assert data1["status"] == "success"
@@ -128,12 +128,12 @@ def test_tenant_cleanup_idempotent_contract(client: TestClient, monkeypatch):
     assert "deleted_count" in data1
 
     # 2 回目呼び出し (存在しない状態での再試行 -> 冪等に成功し deleted_count=0)
-    resp2 = client.delete("/v1/internal/tenants/tenant_cancel_test", headers=headers)
+    resp2 = client.delete("/v1/admin/tenants/tenant_cancel_test", headers=headers)
     assert resp2.status_code == 200
     data2 = resp2.json()
     assert data2["status"] == "success"
     assert data2["deleted_count"] == 0
 
     # 認証なし呼び出しは 401 拒絶
-    resp_no_auth = client.delete("/v1/internal/tenants/tenant_cancel_test")
+    resp_no_auth = client.delete("/v1/admin/tenants/tenant_cancel_test")
     assert resp_no_auth.status_code == 401

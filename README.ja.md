@@ -164,10 +164,19 @@ portico/
 | `POST` | `/v1/servers` | 新規外部 MCP サーバーの登録（疎通確認プローブ & SSRF 防御検証付き） | `X-Gateway-Secret` |
 | `DELETE` | `/v1/servers/{server_id}` | 外部 MCP サーバーの登録解除 | `X-Gateway-Secret` |
 
-### 3. 内部サービス専用 API (`/v1/internal`)
+### 3. 管理者専用 API (`/v1/admin/*` — Tollgate / Kura 統一)
 | メソッド | パス | 説明 | 認証・要件 |
 |:---|:---|:---|:---|
-| `DELETE` | `/v1/internal/tenants/{tenant_id}` | テナント削除時の外部 MCP サーバー一括削除クリーンアップ | `Authorization: Bearer <INTERNAL_API_KEY>` |
+| `GET` | `/v1/admin/servers` | 全テナント横断（または `tenant_id` 指定）の外部 MCP サーバー一覧（`limit`/`cursor` 対応） | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `POST` | `/v1/admin/servers` | 指定テナントへの外部 MCP サーバー登録 | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `PATCH` | `/v1/admin/servers/{tenant_id}/{server_id}` | 指定テナントの外部 MCP サーバー部分更新 | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `DELETE` | `/v1/admin/servers/{tenant_id}/{server_id}` | 指定テナントの外部 MCP サーバー削除 | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `GET` | `/v1/admin/servers/credentials/expirations` | 全テナント（または指定テナント）の資格情報有効期限一覧 | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `GET` | `/v1/admin/tools` | 全テナント（または指定テナント）のツールカタログ一覧 | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `POST` | `/v1/admin/tools/sync` | 全テナント（または指定テナント）のツールカタログ再同期 | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `GET` | `/v1/admin/tenants` | 登録済みテナント一覧およびサーバー数サマリー | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `DELETE` | `/v1/admin/tenants/{tenant_id}` | テナント削除時の外部 MCP サーバー一括削除クリーンアップ | `Authorization: Bearer <ADMIN_API_KEY>` |
+| `DELETE` | `/v1/admin/tenants/{tenant_id}/users/{user_id}` | ユーザー退職・退会時の個別資格情報一括削除 | `Authorization: Bearer <ADMIN_API_KEY>` |
 
 ### 4. 運用 & オブザーバビリティ
 | メソッド | パス | 説明 |
@@ -192,7 +201,8 @@ portico/
 | `GATEWAY_SHARED_SECRET_PREVIOUS` | *(未設定)* | 任意 | シークレットローテーション移行期間用の旧シークレット |
 | `GATEWAY_SECRET_HEADER` | `X-Gateway-Secret` | 任意 | シークレットを受け取るヘッダー名 |
 | `INSECURE_NO_GATEWAY_AUTH` | `false` | 任意 | `true` の場合、シークレット検証をバイパス (開発・検証専用) |
-| `INTERNAL_API_KEY` | *(未設定)* | 推奨 | 内部サービス専用 API の Bearer 認証キー (`Authorization: Bearer <INTERNAL_API_KEY>`) |
+| `ADMIN_API_KEY` | *(未設定)* | 推奨 | 管理者専用 API (`/v1/admin/*`) の Bearer / `X-Admin-Secret` 認証キー（カンマ区切り複数指定可） |
+| `ADMIN_API_KEY_PREVIOUS` | *(未設定)* | 任意 | 管理者 API キー無停止ローテーション移行期間用の旧キー |
 | `SECRET_ENCRYPTION_KEY` | *(未設定時ランダム生成)* | 本番必須 | 外部サーバー認証情報の AES-256 暗号化キー。本番環境で未設定時は起動時エラー (Fail-Fast) |
 | `DEFAULT_TENANT_ID` | `tenant_default` | 任意 | テナント未指定時のフォールバックテナント ID |
 | `ALLOW_LOCAL_MCP_SERVERS` | `true` (dev) / `false` (prod) | 任意 | ローカル / プライベート IP への外部 MCP サーバー登録可否 (SSRF 防御) |

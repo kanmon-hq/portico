@@ -27,6 +27,11 @@ class BaseServerRepository(ABC):
         ...
 
     @abstractmethod
+    async def list_all_servers(self) -> list[dict[str, Any]]:
+        """全テナントの登録済みカスタムサーバー一覧を取得 (Admin API 用)"""
+        ...
+
+    @abstractmethod
     async def get_server(self, tenant_id: str, server_id: str) -> dict[str, Any] | None:
         """指定テナントの特定サーバー定義を取得"""
         ...

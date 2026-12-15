@@ -326,8 +326,16 @@ Portico separates **edge API key management & rate limiting** (handled by [Tollg
 | **User Auth** | `DELETE` | `/v1/servers/{server_id}/user-credentials` | `X-Gateway-Secret` + `X-User-ID` | Disconnect / delete per-user credentials for a server |
 | **OAuth B-1** | `POST` | `/v1/servers/{server_id}/oauth/authorize` | `X-Gateway-Secret` + `X-User-ID` | Generate OAuth `authorize_url` + one-time `state` (PKCE `S256` + Discovery/DCR) |
 | **OAuth B-1** | `POST` | `/v1/servers/{server_id}/oauth/exchange` | `X-Gateway-Secret` + `X-User-ID` | Validate `state`, exchange `code` for tokens, and store encrypted user credentials |
-| **Internal** | `DELETE` | `/v1/internal/tenants/{tenant_id}` | `Bearer <INTERNAL_API_KEY>` | Delete all external MCP servers and credentials for a tenant |
-| **Internal** | `DELETE` | `/v1/internal/tenants/{tenant_id}/users/{user_id}` | `Bearer <INTERNAL_API_KEY>` | Delete all per-user credentials for a departing user |
+| **Admin** | `GET` | `/v1/admin/servers` | `Bearer <ADMIN_API_KEY>` | List servers across all tenants (or filter by `tenant_id`), with `limit`/`cursor` pagination |
+| **Admin** | `POST` | `/v1/admin/servers` | `Bearer <ADMIN_API_KEY>` | Register an external MCP server for a specified `tenant_id` |
+| **Admin** | `PATCH` | `/v1/admin/servers/{tenant_id}/{server_id}` | `Bearer <ADMIN_API_KEY>` | Partially update a tenant's external MCP server |
+| **Admin** | `DELETE` | `/v1/admin/servers/{tenant_id}/{server_id}` | `Bearer <ADMIN_API_KEY>` | Delete a tenant's external MCP server and cascade-delete user credentials |
+| **Admin** | `GET` | `/v1/admin/servers/credentials/expirations` | `Bearer <ADMIN_API_KEY>` | List credential expiration metadata across all tenants (or filter by `tenant_id`) |
+| **Admin** | `GET` | `/v1/admin/tools` | `Bearer <ADMIN_API_KEY>` | List aggregated tools across all tenants (or filter by `tenant_id`) |
+| **Admin** | `POST` | `/v1/admin/tools/sync` | `Bearer <ADMIN_API_KEY>` | Invalidate cache and refresh tool catalogs across all tenants (or a single `tenant_id`) |
+| **Admin** | `GET` | `/v1/admin/tenants` | `Bearer <ADMIN_API_KEY>` | List tenants with registered servers and per-tenant server counts |
+| **Admin** | `DELETE` | `/v1/admin/tenants/{tenant_id}` | `Bearer <ADMIN_API_KEY>` | Delete all external MCP servers and credentials for a tenant |
+| **Admin** | `DELETE` | `/v1/admin/tenants/{tenant_id}/users/{user_id}` | `Bearer <ADMIN_API_KEY>` | Delete all per-user credentials for a departing user |
 | **Ops** | `GET` | `/livez` | None | Liveness probe (`{"status": "ok"}`) |
 | **Ops** | `GET` | `/readyz` | None | Readiness probe (pings active storage backend; `503` if unavailable) |
 | **Ops** | `GET` | `/healthz` | None | Basic health status (`status`, `service`, `mock`) |
@@ -352,14 +360,14 @@ OPENAPI_PATH=/openapi.json
 # REDOC_URL=/redoc
 # SCALAR_URL=/scalar
 
-# ── Gateway & Internal Auth ───────────────────────────────────────────
+# ── Gateway & Admin Auth ──────────────────────────────────────────────
 INSECURE_NO_GATEWAY_AUTH=false
 GATEWAY_SHARED_SECRET="replace-with-at-least-32-char-random-secret-from-openssl-rand-hex-32"
 # GATEWAY_SHARED_SECRET_PREVIOUS=""
 GATEWAY_SECRET_HEADER=X-Gateway-Secret
 DEFAULT_TENANT_ID=tenant_default
-INTERNAL_API_KEY="replace-with-internal-bearer-key-for-cleanup-endpoints"
-# INTERNAL_API_KEY_PREVIOUS=""
+ADMIN_API_KEY="replace-with-admin-bearer-key-for-admin-endpoints"
+# ADMIN_API_KEY_PREVIOUS=""
 
 # ── Encryption (AWS KMS or Local Envelope Encryption) ─────────────────
 CRYPTO_PROVIDER=auto
@@ -414,7 +422,7 @@ EXTERNAL_MCP_TIMEOUT_SECONDS=5.0
 | `REDOC_URL` | — | *(disabled)* | No | ReDoc UI path (e.g., `/redoc`). |
 | `SCALAR_URL` | `SCALAR_DOCS_URL` | *(disabled)* | No | Scalar API Reference UI path (e.g., `/scalar`). Requires `OPENAPI_PATH`. |
 
-#### 2. Gateway & Internal Authentication
+#### 2. Gateway & Admin Authentication
 
 | Variable | Alias | Default | Required | Description |
 | :--- | :--- | :--- | :---: | :--- |
@@ -423,8 +431,8 @@ EXTERNAL_MCP_TIMEOUT_SECONDS=5.0
 | `GATEWAY_SECRET_HEADER` | — | `X-Gateway-Secret` | No | Header name reported in auth error messages (`X-Gateway-Secret` and `Authorization` are inspected). |
 | `INSECURE_NO_GATEWAY_AUTH` | — | `false` | No | Bypass shared secret verification (`true`/`1`/`yes`). Local development only. |
 | `DEFAULT_TENANT_ID` | — | `tenant_default` | No | Fallback tenant ID when neither `X-Tenant-ID` nor `tenant_id` query param is provided. |
-| `INTERNAL_API_KEY` | — | *(unset)* | Recommended | Bearer token protecting `/v1/internal/*`. When unset, internal cleanup endpoints return `401`. |
-| `INTERNAL_API_KEY_PREVIOUS` | — | *(unset)* | No | Previous internal API key accepted during rotation. |
+| `ADMIN_API_KEY` | — | *(unset)* | Recommended | Bearer / `X-Admin-Secret` token(s) protecting `/v1/admin/*` (comma-separated). When unset, admin endpoints return `401`. |
+| `ADMIN_API_KEY_PREVIOUS` | — | *(unset)* | No | Previous admin API key(s) accepted during rotation. |
 
 #### 3. Encryption & KMS
 

@@ -19,10 +19,10 @@ Compact, codebase-verified technical specification for coding agents, contributo
 | `main.py` | FastAPI app factory, lifespan (`validate_crypto_config`, `validate_gateway_auth_config`, `init_storage`, `close_storage`), OpenAPI/Scalar docs, mounts `gateway_mcp.http_app(transport="sse")` at `/v1`. |
 | `core/config.py` | All environment variable parsing, secret rotation helpers, Fail-Fast `validate_gateway_auth_config()`. |
 | `core/fastmcp_hub.py` | `gateway_mcp = FastMCP("IT Context MCP Gateway")`, dynamic `tools/list` & `tools/call` handlers, SSE context extraction (`get_current_mcp_context`). |
-| `api/deps.py` | `verify_gateway_secret`, `get_request_context`, `require_user_id`, `require_internal_api_key`, `get_scopes`. |
-| `api/router.py` | Combines `ops.router`, `/v1/internal` (`internal.router`), and `/v1` (`servers.router`). |
-| `api/routes/servers.py` | Server CRUD, credential expirations, per-user credentials, OAuth B-1 (`authorize`/`exchange`), tool catalog & sync execution. |
-| `api/routes/internal.py` | Private cleanup APIs (`/v1/internal/tenants/{tenant_id}`, `/v1/internal/tenants/{tenant_id}/users/{user_id}`). |
+| `api/deps.py` | `verify_gateway_secret`, `get_request_context`, `require_user_id`, `require_admin_api_key`, `get_scopes`. |
+| `api/router.py` | Combines `ops.router`, `/v1/admin` (`admin.router`), and `/v1` (`servers.router`). |
+| `api/routes/servers.py` | Tenant/user-facing server CRUD, credential expirations, per-user credentials, OAuth B-1 (`authorize`/`exchange`), tool catalog & sync execution. |
+| `api/routes/admin.py` | Admin APIs (`/v1/admin/servers*`, `/v1/admin/tools*`, `/v1/admin/tenants*`) unified with Tollgate & Kura. |
 | `api/routes/ops.py` | `/healthz`, `/livez`, `/readyz`, `/metrics`. |
 | `services/server_service.py` | Server lifecycle, parallel tool aggregation, namespacing, scope authorization, OAuth2 token auto-refresh, runtime SSRF re-check, tool dispatch. |
 | `services/oauth_service.py` | Pattern B-1 OAuth 2.0 + PKCE `S256`, MCP OAuth 2.1 Discovery (RFC 9728 / RFC 8414 / RFC 7591 DCR), one-time `state` management. |
@@ -65,7 +65,7 @@ Compact, codebase-verified technical specification for coding agents, contributo
 
 - **Verification**: `verify_gateway_secret()` checks `X-Gateway-Secret` (or fallback `Authorization`, stripping `Bearer ` prefix) against `[GATEWAY_SHARED_SECRET, GATEWAY_SHARED_SECRET_PREVIOUS]` using `secrets.compare_digest`.
 - **Startup Fail-Fast**: In `ENVIRONMENT=production` with `INSECURE_NO_GATEWAY_AUTH=false`, startup raises `RuntimeError` if `GATEWAY_SHARED_SECRET` is unset or `< 32` characters.
-- **Internal API Auth**: `/v1/internal/*` requires `Authorization: Bearer <token>` matching `INTERNAL_API_KEY` or `INTERNAL_API_KEY_PREVIOUS` (constant-time). If neither is configured, returns `401`.
+- **Admin API Auth**: `/v1/admin/*` requires `Authorization: Bearer <token>` (or `X-Admin-Secret`) matching any comma-separated value in `ADMIN_API_KEY` or `ADMIN_API_KEY_PREVIOUS` (constant-time). If neither is configured, returns `401` (Fail-Fast). Unified with Tollgate & Kura.
 
 ### Request Context Headers & Conflict Rules
 
@@ -197,8 +197,16 @@ Server deletion cascades to delete all associated `user_credentials` for `(tenan
 | `POST` | `/v1/tools/sync` | `X-Gateway-Secret` | `routes/servers.py:sync_tools` |
 | `POST` | `/v1/tools/{tool_name}/call` | `X-Gateway-Secret` | `routes/servers.py:execute_tool_by_name` |
 | `POST` | `/v1/tools/execute` | `X-Gateway-Secret` | `routes/servers.py:execute_tool_generic` |
-| `DELETE` | `/v1/internal/tenants/{tenant_id}` | `Bearer <INTERNAL_API_KEY>` | `routes/internal.py:delete_all_servers` |
-| `DELETE` | `/v1/internal/tenants/{tenant_id}/users/{user_id}` | `Bearer <INTERNAL_API_KEY>` | `routes/internal.py:delete_all_user_credentials` |
+| `GET` | `/v1/admin/servers` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_list_servers` |
+| `POST` | `/v1/admin/servers` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_register_server` |
+| `PATCH` | `/v1/admin/servers/{tenant_id}/{server_id}` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_patch_server` |
+| `DELETE` | `/v1/admin/servers/{tenant_id}/{server_id}` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_delete_server` |
+| `GET` | `/v1/admin/servers/credentials/expirations` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_list_credential_expirations` |
+| `GET` | `/v1/admin/tools` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_list_tools` |
+| `POST` | `/v1/admin/tools/sync` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_sync_tools` |
+| `GET` | `/v1/admin/tenants` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_list_tenants` |
+| `DELETE` | `/v1/admin/tenants/{tenant_id}` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_delete_all_servers` |
+| `DELETE` | `/v1/admin/tenants/{tenant_id}/users/{user_id}` | `Bearer <ADMIN_API_KEY>` | `routes/admin.py:admin_delete_all_user_credentials` |
 | `GET` | `/livez`, `/readyz`, `/healthz`, `/metrics` | None | `routes/ops.py` |
 | `GET` | `/openapi.json` (plus optional `/docs`, `/redoc`, `/scalar`) | None | `main.py` |
 
@@ -220,8 +228,8 @@ Server deletion cascades to delete all associated `user_credentials` for `(tenan
 | `GATEWAY_SECRET_HEADER` | — | `X-Gateway-Secret` | Reported header name |
 | `INSECURE_NO_GATEWAY_AUTH` | — | `false` | Dev-only auth bypass |
 | `DEFAULT_TENANT_ID` | — | `tenant_default` | Fallback tenant |
-| `INTERNAL_API_KEY` | — | `None` | Bearer token for `/v1/internal/*` |
-| `INTERNAL_API_KEY_PREVIOUS` | — | `None` | Rotation previous internal key |
+| `ADMIN_API_KEY` | — | `None` | Bearer / `X-Admin-Secret` token(s) for `/v1/admin/*` (comma-separated) |
+| `ADMIN_API_KEY_PREVIOUS` | — | `None` | Rotation previous admin key(s) |
 | `CRYPTO_PROVIDER` | — | `auto` | `auto` \| `kms` \| `local` |
 | `SECRET_ENCRYPTION_KEY` | — | *(dev salt)* | Prod required if `KMS_KEY_ID` unset |
 | `KMS_KEY_ID` | — | `None` | AWS KMS Key ID / ARN |
@@ -266,7 +274,7 @@ uv run pytest --cov=portico --cov-report=term-missing
 ### Mandatory Security Invariants for Agents Editing This Repo
 
 1. **No hardcoded fallback secrets**: Never add hardcoded default secrets that allow auth to succeed in production. Keep Fail-Fast checks in `validate_gateway_auth_config()` and `validate_crypto_config()`.
-2. **Constant-time secret comparison**: Always use `secrets.compare_digest` for `X-Gateway-Secret` and `INTERNAL_API_KEY`.
+2. **Constant-time secret comparison**: Always use `secrets.compare_digest` for `X-Gateway-Secret` and `ADMIN_API_KEY`.
 3. **Fail-Fast identity conflicts**: Never silently overwrite mismatched `X-Tenant-ID`/`tenant_id` or `X-User-ID`/`user_id`; always return `403 Forbidden`.
 4. **Strict per-user credential isolation**: Never fall back to tenant-shared credentials when `credential_scope == "user"`. Always bind `(tenant_id, user_id)` in envelope encryption context.
 5. **SSRF validation on all outbound URLs**: Every external MCP and OAuth URL must pass `validate_mcp_url()`, and cloud metadata IPs (`169.254.169.254`, `100.100.100.200`) must never be bypassable.

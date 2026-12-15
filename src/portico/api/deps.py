@@ -10,24 +10,24 @@ from fastapi import Depends, Header, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from portico.core.config import (
+    ADMIN_API_KEY as CONFIG_ADMIN_API_KEY,
+)
+from portico.core.config import (
+    ADMIN_API_KEY_PREVIOUS as CONFIG_ADMIN_API_KEY_PREVIOUS,
+)
+from portico.core.config import (
     DEFAULT_TENANT_ID,
     GATEWAY_SECRET_HEADER,
     INSECURE_NO_GATEWAY_AUTH,
     get_valid_gateway_secrets,
 )
-from portico.core.config import (
-    INTERNAL_API_KEY as CONFIG_INTERNAL_API_KEY,
-)
-from portico.core.config import (
-    INTERNAL_API_KEY_PREVIOUS as CONFIG_INTERNAL_API_KEY_PREVIOUS,
-)
 from portico.schemas.context import RequestContext
 
 # モジュールレベル変数（monkeypatch互換）
-INTERNAL_API_KEY: str | None = CONFIG_INTERNAL_API_KEY
-INTERNAL_API_KEY_PREVIOUS: str | None = CONFIG_INTERNAL_API_KEY_PREVIOUS
+ADMIN_API_KEY: str | None = CONFIG_ADMIN_API_KEY
+ADMIN_API_KEY_PREVIOUS: str | None = CONFIG_ADMIN_API_KEY_PREVIOUS
 
-internal_bearer = HTTPBearer(auto_error=False)
+admin_bearer = HTTPBearer(auto_error=False)
 
 
 def verify_gateway_secret(secret_value: str | None) -> bool:
@@ -137,39 +137,58 @@ async def require_user_id(
     return ctx.user_id
 
 
-async def require_internal_api_key(
-    credentials: HTTPAuthorizationCredentials | None = Depends(internal_bearer),
+async def require_admin_api_key(
+    credentials: HTTPAuthorizationCredentials | None = Depends(admin_bearer),
+    x_admin_secret: str | None = Header(None, alias="X-Admin-Secret"),
 ) -> str:
-    """内部専用エンドポイントの Bearer トークン (INTERNAL_API_KEY, 新旧ローテーション対応) を検証する。"""
+    """
+    管理 API (/v1/admin/*) の認証トークン (ADMIN_API_KEY, カンマ区切り複数キー・新旧ローテーション対応) を検証する。
+    Authorization: Bearer <token> または X-Admin-Secret ヘッダーを受理する。
+    ADMIN_API_KEY / ADMIN_API_KEY_PREVIOUS が未設定の場合は 401 で Fail-Fast 拒絶する。
+    """
     import portico.api.deps as _deps
 
-    curr_key = getattr(_deps, "INTERNAL_API_KEY", INTERNAL_API_KEY)
-    prev_key = getattr(_deps, "INTERNAL_API_KEY_PREVIOUS", INTERNAL_API_KEY_PREVIOUS)
+    curr_key = getattr(_deps, "ADMIN_API_KEY", ADMIN_API_KEY)
+    prev_key = getattr(_deps, "ADMIN_API_KEY_PREVIOUS", ADMIN_API_KEY_PREVIOUS)
 
     valid_keys: list[str] = []
-    if curr_key and curr_key.strip():
-        valid_keys.append(curr_key.strip())
-    if prev_key and prev_key.strip():
-        valid_keys.append(prev_key.strip())
+    for raw in (curr_key, prev_key):
+        if raw:
+            for part in raw.split(","):
+                k = part.strip()
+                if k and k not in valid_keys:
+                    valid_keys.append(k)
 
     if not valid_keys:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Internal API is disabled: INTERNAL_API_KEY is not configured",
+            detail="Admin API is disabled: ADMIN_API_KEY is not configured",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not credentials or not credentials.credentials:
+
+    provided: str | None = None
+    if credentials and credentials.credentials and credentials.credentials.strip():
+        provided = credentials.credentials.strip()
+    elif x_admin_secret and x_admin_secret.strip():
+        candidate = x_admin_secret.strip()
+        if candidate.lower().startswith("bearer "):
+            candidate = candidate[7:].strip()
+        if candidate:
+            provided = candidate
+
+    if not provided:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized: Missing or invalid Authorization Bearer header",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not any(secrets.compare_digest(credentials.credentials, k) for k in valid_keys):
+    if not any(secrets.compare_digest(provided, k) for k in valid_keys):
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: Invalid internal API key",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Invalid admin API key",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-    return credentials.credentials
+    return provided
 
 
 async def get_scopes(

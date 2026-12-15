@@ -10,6 +10,7 @@ P-8: リクエストID・冪等キー・ワークフローIDのヘッダー透�
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.util
 import json
 import logging
@@ -206,6 +207,34 @@ def _parse_tool_scopes(raw: Any) -> dict[str, list[str]]:
     return {str(k): _parse_scopes(v) for k, v in raw.items()}
 
 
+def _format_server_record(r: dict[str, Any]) -> dict[str, Any]:
+    """ストレージ生レコードを API レスポンス用のサーバー辞書へ整形する。"""
+    atype = r.get("auth_type", "none")
+    has_a = bool(r.get("encrypted_auth_config")) or atype != "none"
+    created_val = r.get("created_at")
+    updated_val = r.get("updated_at")
+    timeout_val = r.get("timeout_seconds")
+    return {
+        "id": r["id"],
+        "tenant_id": r["tenant_id"],
+        "name": r["name"],
+        "url": r["url"],
+        "status": r.get("status", "active"),
+        "auth_type": atype,
+        "has_auth": has_a,
+        "credential_scope": r.get("credential_scope", "tenant"),
+        "scopes": _parse_scopes(r.get("scopes")),
+        "tool_scopes": _parse_tool_scopes(r.get("tool_scopes")),
+        "oauth_discovery": bool(r.get("oauth_discovery", False)),
+        "user_connected": None,
+        "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
+        "expires_at": r.get("expires_at"),
+        "is_builtin": False,
+        "created_at": created_val.isoformat() if isinstance(created_val, datetime) else str(created_val) if created_val else None,
+        "updated_at": updated_val.isoformat() if isinstance(updated_val, datetime) else str(updated_val) if updated_val else None,
+    }
+
+
 async def list_servers_for_tenant(tenant_id: str, user_id: str | None = None) -> list[dict[str, Any]]:
     """
     テナントの MCP サーバー一覧 (外部登録) を取得する (二段キャッシュ対応)。
@@ -220,34 +249,7 @@ async def list_servers_for_tenant(tenant_id: str, user_id: str | None = None) ->
     else:
         repo = get_server_repository()
         raw_servers = await repo.list_servers(tenant_id)
-        servers = []
-        for r in raw_servers:
-            atype = r.get("auth_type", "none")
-            has_a = bool(r.get("encrypted_auth_config")) or atype != "none"
-            created_val = r.get("created_at")
-            updated_val = r.get("updated_at")
-            timeout_val = r.get("timeout_seconds")
-            servers.append(
-                {
-                    "id": r["id"],
-                    "tenant_id": r["tenant_id"],
-                    "name": r["name"],
-                    "url": r["url"],
-                    "status": r.get("status", "active"),
-                    "auth_type": atype,
-                    "has_auth": has_a,
-                    "credential_scope": r.get("credential_scope", "tenant"),
-                    "scopes": _parse_scopes(r.get("scopes")),
-                    "tool_scopes": _parse_tool_scopes(r.get("tool_scopes")),
-                    "oauth_discovery": bool(r.get("oauth_discovery", False)),
-                    "user_connected": None,
-                    "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
-                    "expires_at": r.get("expires_at"),
-                    "is_builtin": False,
-                    "created_at": created_val.isoformat() if isinstance(created_val, datetime) else str(created_val) if created_val else None,
-                    "updated_at": updated_val.isoformat() if isinstance(updated_val, datetime) else str(updated_val) if updated_val else None,
-                }
-            )
+        servers = [_format_server_record(r) for r in raw_servers]
         await cache.set(cache_key, servers)
         servers = [dict(s) for s in servers]
 
@@ -260,6 +262,69 @@ async def list_servers_for_tenant(tenant_id: str, user_id: str | None = None) ->
                 s["user_connected"] = s["id"] in connected_ids
 
     return servers
+
+
+def _encode_admin_cursor(offset: int) -> str:
+    payload = json.dumps({"offset": offset}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_admin_cursor(cursor: str | None) -> int:
+    if not cursor:
+        return 0
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        decoded = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        offset = decoded.get("offset")
+        if not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        return offset
+    except Exception as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="Invalid cursor parameter",
+        ) from exc
+
+
+async def list_servers_for_admin(
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+    limit: int = 100,
+    cursor: str | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """
+    Admin API 用のサーバー一覧を取得する (tenant_id 省略時は全テナント横断、カーソルページネーション対応)。
+    """
+    offset = _decode_admin_cursor(cursor)
+    if tenant_id:
+        all_servers = await list_servers_for_tenant(tenant_id, user_id=user_id)
+    else:
+        repo = get_server_repository()
+        raw_servers = await repo.list_all_servers()
+        all_servers = [_format_server_record(r) for r in raw_servers]
+        if user_id:
+            user_tenants = sorted({s["tenant_id"] for s in all_servers if s.get("credential_scope") == CredentialScope.USER})
+            cred_lists = await asyncio.gather(*(repo.list_user_credentials(tid, user_id) for tid in user_tenants))
+            connected_by_tenant: dict[str, set[str]] = {tid: {c["server_id"] for c in creds} for tid, creds in zip(user_tenants, cred_lists, strict=True)}
+            for s in all_servers:
+                if s.get("credential_scope") == CredentialScope.USER:
+                    s["user_connected"] = s["id"] in connected_by_tenant.get(s["tenant_id"], set())
+
+    page = all_servers[offset : offset + limit]
+    next_cursor = _encode_admin_cursor(offset + limit) if (offset + limit) < len(all_servers) else None
+    return page, next_cursor
+
+
+async def list_tenants_for_admin() -> list[dict[str, Any]]:
+    """Admin API 用の登録済みテナント一覧とサーバー数サマリーを取得する。"""
+    repo = get_server_repository()
+    raw_servers = await repo.list_all_servers()
+    counts: dict[str, int] = {}
+    for r in raw_servers:
+        tid = str(r.get("tenant_id") or "")
+        if tid:
+            counts[tid] = counts.get(tid, 0) + 1
+    return [{"tenant_id": tid, "servers_count": counts[tid]} for tid in sorted(counts)]
 
 
 async def delete_all_servers_for_tenant(tenant_id: str) -> int:
@@ -813,6 +878,31 @@ async def get_external_servers_with_auth(tenant_id: str, user_id: str | None = N
 # ─── P-7: 資格情報有効期限メタデータ一覧取得 ─────────────────────────────
 
 
+def _build_expiration_item(r: dict[str, Any], now: datetime, fallback_tenant_id: str | None = None) -> dict[str, Any]:
+    exp_raw = r.get("expires_at")
+    days_rem = None
+    is_exp = False
+
+    if exp_raw:
+        try:
+            exp_dt = datetime.fromtimestamp(exp_raw, UTC) if isinstance(exp_raw, (int, float)) else datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+            diff_sec = (exp_dt - now).total_seconds()
+            days_rem = int(diff_sec // 86400)
+            is_exp = diff_sec <= 0
+        except Exception:
+            pass
+
+    return {
+        "tenant_id": r.get("tenant_id") or fallback_tenant_id,
+        "server_id": r["id"],
+        "server_name": r.get("name", "External"),
+        "auth_type": r.get("auth_type", "none"),
+        "expires_at": exp_raw,
+        "days_remaining": days_rem,
+        "is_expired": is_exp,
+    }
+
+
 async def get_credential_expirations_for_tenant(tenant_id: str) -> list[dict[str, Any]]:
     """
     テナントの全外部 MCP サーバーの資格情報有効期限一覧を取得する (P-7)。
@@ -820,34 +910,56 @@ async def get_credential_expirations_for_tenant(tenant_id: str) -> list[dict[str
     """
     repo = get_server_repository()
     raw_servers = await repo.list_servers(tenant_id)
-    results = []
     now = datetime.now(UTC)
+    return [_build_expiration_item(r, now, fallback_tenant_id=tenant_id) for r in raw_servers]
 
-    for r in raw_servers:
-        exp_raw = r.get("expires_at")
-        days_rem = None
-        is_exp = False
 
-        if exp_raw:
-            try:
-                exp_dt = datetime.fromtimestamp(exp_raw, UTC) if isinstance(exp_raw, (int, float)) else datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
-                diff_sec = (exp_dt - now).total_seconds()
-                days_rem = int(diff_sec // 86400)
-                is_exp = diff_sec <= 0
-            except Exception:
-                pass
+async def get_credential_expirations_for_admin(tenant_id: str | None = None) -> list[dict[str, Any]]:
+    """
+    Admin API 用の資格情報有効期限一覧を取得する (tenant_id 省略時は全テナント)。
+    """
+    if tenant_id:
+        return await get_credential_expirations_for_tenant(tenant_id)
+    repo = get_server_repository()
+    raw_servers = await repo.list_all_servers()
+    now = datetime.now(UTC)
+    return [_build_expiration_item(r, now) for r in raw_servers]
 
-        results.append(
-            {
-                "server_id": r["id"],
-                "server_name": r.get("name", "External"),
-                "auth_type": r.get("auth_type", "none"),
-                "expires_at": exp_raw,
-                "days_remaining": days_rem,
-                "is_expired": is_exp,
-            }
-        )
-    return results
+
+async def get_aggregated_tools_for_admin(
+    tenant_id: str | None = None,
+    force_refresh: bool = False,
+    user_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Admin API 用のツールカタログ一覧を取得する (tenant_id 省略時は全テナント並列集約)。"""
+    if tenant_id:
+        tools = await get_aggregated_tools(tenant_id, force_refresh=force_refresh, user_id=user_id)
+        return [{**t, "tenant_id": t.get("tenant_id") or tenant_id} for t in tools]
+
+    repo = get_server_repository()
+    raw_servers = await repo.list_all_servers()
+    tenant_ids = sorted({str(r["tenant_id"]) for r in raw_servers if r.get("tenant_id")})
+    if not tenant_ids:
+        return []
+
+    per_tenant_tools = await asyncio.gather(*(get_aggregated_tools(tid, force_refresh=force_refresh, user_id=user_id) for tid in tenant_ids))
+    merged: list[dict[str, Any]] = []
+    for tid, tools in zip(tenant_ids, per_tenant_tools, strict=True):
+        for t in tools:
+            merged.append({**t, "tenant_id": t.get("tenant_id") or tid})
+    return merged
+
+
+async def sync_tools_for_admin(
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Admin API 用のツールカタログ再同期を実行する (tenant_id 省略時は全テナント)。"""
+    if tenant_id:
+        await invalidate_tool_cache(tenant_id, user_id=user_id)
+    else:
+        await invalidate_tool_cache(None)
+    return await get_aggregated_tools_for_admin(tenant_id=tenant_id, force_refresh=True, user_id=user_id)
 
 
 async def get_aggregated_tools(tenant_id: str, force_refresh: bool = False, user_id: str | None = None) -> list[dict[str, Any]]:

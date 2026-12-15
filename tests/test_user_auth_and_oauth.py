@@ -154,7 +154,7 @@ def test_user_scoped_pat_flow_and_isolation(client: TestClient):
 
 def test_oauth_b1_traditional_flow_and_state_binding(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     """従来型 OAuth2 の B-1 フロー (authorize -> state バインディング検証 -> exchange -> リプレイ拒絶 -> 内部一括削除)。"""
-    monkeypatch.setattr("portico.api.deps.INTERNAL_API_KEY", "internal-secret-test")
+    monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", "admin-secret-test")
 
     with patch("httpx.AsyncClient.post", return_value=httpx.Response(200, json={"jsonrpc": "2.0", "result": {"tools": []}})):
         srv = client.post(
@@ -227,10 +227,10 @@ def test_oauth_b1_traditional_flow_and_state_binding(client: TestClient, monkeyp
     )
     assert replay_resp.status_code == 400
 
-    # 5. 内部 API によるユーザー退職時一括削除
+    # 5. 管理 API によるユーザー退職時一括削除
     cleanup_resp = client.delete(
-        "/v1/internal/tenants/tenant_oauth/users/user_1",
-        headers={"Authorization": "Bearer internal-secret-test"},
+        "/v1/admin/tenants/tenant_oauth/users/user_1",
+        headers={"Authorization": "Bearer admin-secret-test"},
     )
     assert cleanup_resp.status_code == 200
     assert cleanup_resp.json()["deleted_count"] == 1

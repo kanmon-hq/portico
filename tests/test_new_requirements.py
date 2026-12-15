@@ -12,7 +12,7 @@ import pytest
 from cryptography.exceptions import InvalidTag
 from fastapi.testclient import TestClient
 
-from portico.api.deps import require_internal_api_key
+from portico.api.deps import require_admin_api_key
 from portico.main import app
 from portico.schemas.context import RequestContext
 from portico.services.audit import log_tool_execution
@@ -129,30 +129,30 @@ def test_metadata_ip_always_blocked():
             )
 
 
-# ─── P-4: INTERNAL_API_KEY の無停止ローテーション ───────────────────────
+# ─── P-4: ADMIN_API_KEY の無停止ローテーション ──────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_internal_api_key_previous_rotation(monkeypatch):
-    """新キーおよび旧キー (INTERNAL_API_KEY_PREVIOUS) の双方が認証成功すること (P-4)。"""
+async def test_admin_api_key_previous_rotation(monkeypatch):
+    """新キーおよび旧キー (ADMIN_API_KEY_PREVIOUS) の双方が認証成功すること (P-4)。"""
     from fastapi.security import HTTPAuthorizationCredentials
 
-    monkeypatch.setattr("portico.api.deps.INTERNAL_API_KEY", "new-current-key-2026")
-    monkeypatch.setattr("portico.api.deps.INTERNAL_API_KEY_PREVIOUS", "old-previous-key-2025")
+    monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY", "new-current-key-2026")
+    monkeypatch.setattr("portico.api.deps.ADMIN_API_KEY_PREVIOUS", "old-previous-key-2025")
 
     # 新キーでの認証成功
     cred_new = HTTPAuthorizationCredentials(scheme="Bearer", credentials="new-current-key-2026")
-    assert await require_internal_api_key(cred_new) == "new-current-key-2026"
+    assert await require_admin_api_key(cred_new, None) == "new-current-key-2026"
 
     # 旧キーでの認証成功 (無停止ローテーション)
     cred_old = HTTPAuthorizationCredentials(scheme="Bearer", credentials="old-previous-key-2025")
-    assert await require_internal_api_key(cred_old) == "old-previous-key-2025"
+    assert await require_admin_api_key(cred_old, None) == "old-previous-key-2025"
 
-    # 不正キーは 403 拒絶
+    # 不正キーは 401 拒絶
     cred_bad = HTTPAuthorizationCredentials(scheme="Bearer", credentials="completely-wrong-key")
     with pytest.raises(Exception) as exc:
-        await require_internal_api_key(cred_bad)
-    assert exc.value.status_code == 403
+        await require_admin_api_key(cred_bad, None)
+    assert exc.value.status_code == 401
 
 
 # ─── P-5: 同期の実行 API (REST) ─────────────────────────────────────────

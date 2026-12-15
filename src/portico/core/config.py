@@ -24,8 +24,8 @@ SCALAR_URL = os.getenv("SCALAR_URL", os.getenv("SCALAR_DOCS_URL"))
 MAX_SERVERS_PER_TENANT = int(os.getenv("MAX_SERVERS_PER_TENANT", "50"))
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
-INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY")
-INTERNAL_API_KEY_PREVIOUS = os.getenv("INTERNAL_API_KEY_PREVIOUS")
+ADMIN_API_KEY = os.getenv("ADMIN_API_KEY")
+ADMIN_API_KEY_PREVIOUS = os.getenv("ADMIN_API_KEY_PREVIOUS")
 
 # ── プライベート接続許可リスト (VPC内 MCP 連携用) ──────────────────────────
 ALLOWED_PRIVATE_NETWORKS: list[str] = [n.strip() for n in os.getenv("ALLOWED_PRIVATE_NETWORKS", "").split(",") if n.strip()]
@@ -93,13 +93,15 @@ def get_valid_gateway_secrets() -> list[str]:
     return secrets_list
 
 
-def get_valid_internal_api_keys() -> list[str]:
-    """現在有効な内部 API キー一覧（新旧ローテーション対応）を返す。"""
+def get_valid_admin_api_keys() -> list[str]:
+    """現在有効な管理者 API キー一覧（カンマ区切り複数キー・新旧ローテーション対応）を返す。"""
     keys: list[str] = []
-    if INTERNAL_API_KEY and INTERNAL_API_KEY.strip():
-        keys.append(INTERNAL_API_KEY.strip())
-    if INTERNAL_API_KEY_PREVIOUS and INTERNAL_API_KEY_PREVIOUS.strip():
-        keys.append(INTERNAL_API_KEY_PREVIOUS.strip())
+    for raw in (ADMIN_API_KEY, ADMIN_API_KEY_PREVIOUS):
+        if raw:
+            for part in raw.split(","):
+                k = part.strip()
+                if k and k not in keys:
+                    keys.append(k)
     return keys
 
 

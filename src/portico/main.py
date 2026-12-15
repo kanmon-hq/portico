@@ -118,7 +118,7 @@ if resolved_scalar_url and resolved_openapi_url:
         return HTMLResponse(content=html)
 
 
-# ── Include REST APIs & Internal Routes ──────────────────────────────
+# ── Include REST APIs & Admin Routes ─────────────────────────────────
 app.include_router(gateway_router)
 
 

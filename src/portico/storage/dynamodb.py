@@ -122,6 +122,28 @@ class DynamoDBServerRepository(BaseServerRepository):
         items = await asyncio.to_thread(_query)
         return [self._item_to_server(item) for item in items]
 
+    async def list_all_servers(self) -> list[dict[str, Any]]:
+        table = self._get_table()
+
+        def _scan_all():
+            from boto3.dynamodb.conditions import Attr
+
+            collected: list[dict[str, Any]] = []
+            scan_kwargs: dict[str, Any] = {"FilterExpression": Attr("SK").begins_with("SERVER#")}
+            while True:
+                resp = table.scan(**scan_kwargs)
+                collected.extend(resp.get("Items", []))
+                last_key = resp.get("LastEvaluatedKey")
+                if not last_key:
+                    break
+                scan_kwargs["ExclusiveStartKey"] = last_key
+            return collected
+
+        items = await asyncio.to_thread(_scan_all)
+        servers = [self._item_to_server(item) for item in items]
+        servers.sort(key=lambda s: (str(s.get("tenant_id") or ""), str(s.get("created_at") or "")))
+        return servers
+
     async def get_server(self, tenant_id: str, server_id: str) -> dict[str, Any] | None:
         table = self._get_table()
         pk = f"TENANT#{tenant_id}"
