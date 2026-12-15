@@ -225,6 +225,8 @@ portico/
 | `DYNAMODB_ENDPOINT` | *(未設定)* | `dynamodb` | DynamoDB Local 接続用エンドポイント URL |
 | `FIRESTORE_COLLECTION` | `portico_servers` | `firestore` | GCP Cloud Firestore コレクション名 |
 | `FIRESTORE_PROJECT_ID` | *(未設定)* | `firestore` | GCP プロジェクト ID |
+| `FIRESTORE_DATABASE_ID` | `(default)` | `firestore` | GCP Firestore データベース ID（`FIRESTORE_DATABASE` も可） |
+| `COSMOSDB_CONNECTION_STRING` | *(未設定)* | `cosmosdb` | Azure Cosmos DB 接続文字列（`ENDPOINT`/`KEY` の代替） |
 | `COSMOSDB_ENDPOINT` | *(未設定)* | `cosmosdb` | Azure Cosmos DB エンドポイント URI |
 | `COSMOSDB_KEY` | *(未設定)* | `cosmosdb` | Azure Cosmos DB プライマリキー |
 | `COSMOSDB_DATABASE` | `portico_db` | `cosmosdb` | Azure Cosmos DB データベース名 |

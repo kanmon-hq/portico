@@ -584,3 +584,24 @@ async def test_cache_factory_modes(monkeypatch):
     with patch.object(c_fallback, "clear", new_callable=AsyncMock) as mock_clear:
         await clear_all_caches()
         mock_clear.assert_awaited_once()
+
+
+def test_storage_env_var_aliases(monkeypatch):
+    """DYNAMODB_ENDPOINT / FIRESTORE_DATABASE_ID / COSMOSDB_CONNECTION_STRING のエイリアス解決"""
+    import importlib
+
+    import portico.core.config as cfg
+
+    monkeypatch.delenv("DYNAMODB_ENDPOINT", raising=False)
+    monkeypatch.setenv("AWS_ENDPOINT_URL_DYNAMODB", "http://ddb-alias:8000")
+    monkeypatch.delenv("FIRESTORE_DATABASE_ID", raising=False)
+    monkeypatch.setenv("FIRESTORE_DATABASE", "custom-fs-db")
+    monkeypatch.setenv("COSMOSDB_CONNECTION_STRING", "AccountEndpoint=https://c.example.com:443/;AccountKey=abc==;")
+
+    reloaded = importlib.reload(cfg)
+    assert reloaded.DYNAMODB_ENDPOINT == "http://ddb-alias:8000"
+    assert reloaded.FIRESTORE_DATABASE_ID == "custom-fs-db"
+    assert reloaded.COSMOSDB_CONNECTION_STRING == "AccountEndpoint=https://c.example.com:443/;AccountKey=abc==;"
+
+    monkeypatch.undo()
+    importlib.reload(cfg)

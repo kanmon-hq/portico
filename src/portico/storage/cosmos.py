@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from portico.core.config import (
+    COSMOSDB_CONNECTION_STRING,
     COSMOSDB_CONTAINER,
     COSMOSDB_DATABASE,
     COSMOSDB_ENDPOINT,
@@ -27,9 +28,11 @@ class CosmosDBServerRepository(BaseServerRepository):
         key: str | None = COSMOSDB_KEY,
         database_name: str = COSMOSDB_DATABASE,
         container_name: str = COSMOSDB_CONTAINER,
+        connection_string: str | None = COSMOSDB_CONNECTION_STRING,
     ):
         self.endpoint = endpoint
         self.key = key
+        self.connection_string = connection_string
         self.database_name = database_name
         self.container_name = container_name
         self._container = None
@@ -40,9 +43,12 @@ class CosmosDBServerRepository(BaseServerRepository):
                 from azure.cosmos.aio import CosmosClient
             except ImportError as exc:
                 raise RuntimeError("azure-cosmos is required to use Cosmos DB storage backend. Install via: pip install 'portico[cosmos]' (or uv add 'portico[cosmos]')") from exc
-            if not self.endpoint or not self.key:
-                raise RuntimeError("COSMOSDB_ENDPOINT and COSMOSDB_KEY must be configured to use Cosmos DB storage backend.")
-            client = CosmosClient(self.endpoint, credential=self.key)
+            if self.connection_string:
+                client = CosmosClient.from_connection_string(self.connection_string)
+            elif self.endpoint and self.key:
+                client = CosmosClient(self.endpoint, credential=self.key)
+            else:
+                raise RuntimeError("COSMOSDB_CONNECTION_STRING or both COSMOSDB_ENDPOINT and COSMOSDB_KEY must be configured to use Cosmos DB storage backend.")
             database = client.get_database_client(self.database_name)
             self._container = database.get_container_client(self.container_name)
         return self._container

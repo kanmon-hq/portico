@@ -247,11 +247,13 @@ Server deletion cascades to delete all associated `user_credentials` for `(tenan
 | `SQLITE_PATH` | — | `portico.db` | SQLite path or `:memory:` |
 | `DYNAMODB_TABLE_NAME` | — | `portico_servers` | DynamoDB table name |
 | `AWS_REGION` | `AWS_DEFAULT_REGION` | `ap-northeast-1` | Region for DynamoDB & KMS |
-| `DYNAMODB_ENDPOINT` | `AWS_ENDPOINT_URL` | `None` | Custom DynamoDB endpoint |
+| `DYNAMODB_ENDPOINT` | `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL` | `None` | Custom DynamoDB endpoint |
 | `FIRESTORE_COLLECTION` | — | `portico_servers` | Firestore servers collection |
 | `FIRESTORE_PROJECT_ID` | — | `None` | GCP project ID |
-| `COSMOSDB_ENDPOINT` | — | `None` | Cosmos DB URI (required for `cosmosdb`) |
-| `COSMOSDB_KEY` | — | `None` | Cosmos DB primary key (required for `cosmosdb`) |
+| `FIRESTORE_DATABASE_ID` | `FIRESTORE_DATABASE` | `(default)` | GCP Firestore database ID |
+| `COSMOSDB_CONNECTION_STRING` | — | `None` | Cosmos DB connection string (alternative to endpoint + key) |
+| `COSMOSDB_ENDPOINT` | — | `None` | Cosmos DB URI (required if `COSMOSDB_CONNECTION_STRING` unset) |
+| `COSMOSDB_KEY` | — | `None` | Cosmos DB primary key (required if `COSMOSDB_CONNECTION_STRING` unset) |
 | `COSMOSDB_DATABASE` | — | `portico_db` | Cosmos DB database name |
 | `COSMOSDB_CONTAINER` | — | `portico_servers` | Cosmos DB container name |
 | `CACHE_LAYER` | — | `two_tier` (if Valkey/Redis URL set) else `memory` | `two_tier` \| `memory` \| `valkey` (`redis`) \| `none` |

@@ -75,15 +75,17 @@ SQLITE_PATH = os.getenv("SQLITE_PATH", "portico.db")
 # AWS DynamoDB 設定
 DYNAMODB_TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "portico_servers")
 AWS_REGION = os.getenv("AWS_REGION", os.getenv("AWS_DEFAULT_REGION", "ap-northeast-1"))
-DYNAMODB_ENDPOINT = os.getenv("DYNAMODB_ENDPOINT", os.getenv("AWS_ENDPOINT_URL"))
+DYNAMODB_ENDPOINT = os.getenv("DYNAMODB_ENDPOINT") or os.getenv("AWS_ENDPOINT_URL_DYNAMODB") or os.getenv("AWS_ENDPOINT_URL")
 
 # GCP Firestore 設定
 FIRESTORE_COLLECTION = os.getenv("FIRESTORE_COLLECTION", "portico_servers")
 FIRESTORE_PROJECT_ID = os.getenv("FIRESTORE_PROJECT_ID")
+FIRESTORE_DATABASE_ID = os.getenv("FIRESTORE_DATABASE_ID") or os.getenv("FIRESTORE_DATABASE") or "(default)"
 
 # Azure Cosmos DB 設定
 COSMOSDB_ENDPOINT = os.getenv("COSMOSDB_ENDPOINT")
 COSMOSDB_KEY = os.getenv("COSMOSDB_KEY")
+COSMOSDB_CONNECTION_STRING = os.getenv("COSMOSDB_CONNECTION_STRING")
 COSMOSDB_DATABASE = os.getenv("COSMOSDB_DATABASE", "portico_db")
 COSMOSDB_CONTAINER = os.getenv("COSMOSDB_CONTAINER", "portico_servers")
 

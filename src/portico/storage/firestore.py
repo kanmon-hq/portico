@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from portico.core.config import FIRESTORE_COLLECTION, FIRESTORE_PROJECT_ID
+from portico.core.config import FIRESTORE_COLLECTION, FIRESTORE_DATABASE_ID, FIRESTORE_PROJECT_ID
 from portico.storage.base import BaseServerRepository
 
 logger = logging.getLogger(__name__)
@@ -16,9 +16,15 @@ logger = logging.getLogger(__name__)
 class FirestoreServerRepository(BaseServerRepository):
     """GCP Cloud Firestore をバックエンドとするサーバーリポジトリ"""
 
-    def __init__(self, collection_name: str = FIRESTORE_COLLECTION, project_id: str | None = FIRESTORE_PROJECT_ID):
+    def __init__(
+        self,
+        collection_name: str = FIRESTORE_COLLECTION,
+        project_id: str | None = FIRESTORE_PROJECT_ID,
+        database_id: str = FIRESTORE_DATABASE_ID,
+    ):
         self.collection_name = collection_name
         self.project_id = project_id
+        self.database_id = database_id or "(default)"
         self._client = None
 
     def _get_client(self):
@@ -26,7 +32,10 @@ class FirestoreServerRepository(BaseServerRepository):
             try:
                 from google.cloud import firestore
 
-                self._client = firestore.AsyncClient(project=self.project_id)
+                if self.database_id and self.database_id != "(default)":
+                    self._client = firestore.AsyncClient(project=self.project_id, database=self.database_id)
+                else:
+                    self._client = firestore.AsyncClient(project=self.project_id)
             except ImportError as exc:
                 raise RuntimeError("google-cloud-firestore is required to use Firestore storage backend. Install via: pip install 'portico[firestore]' (or uv add 'portico[firestore]')") from exc
         return self._client
