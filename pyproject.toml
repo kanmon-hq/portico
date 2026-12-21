@@ -5,27 +5,27 @@ description = "Portico — MCP Gateway Integration Hub"
 license = "MPL-2.0"
 requires-python = ">=3.14"
 dependencies = [
-    "fastapi>=0.168.0,<1.0",
-    "uvicorn[standard]>=0.56.0,<1.0",
+    "fastapi>=0.168.3,<1.0",
+    "uvicorn[standard]>=0.58.0,<1.0",
     "pydantic>=2.14.4,<3.0",
     "python-dotenv>=1.2.4",
     "httpx>=0.29.0,<1.0",
-    "fastmcp>=4.2.9,<5.0",
+    "fastmcp>=4.2.10,<5.0",
     "aiosqlite>=0.22.1,<1.0",
-    "redis>=8.2.0,<9.0",
+    "redis>=8.2.1,<9.0",
     "cachetools>=8.0.5,<9.0",
     "cryptography>=51.0.1",
 ]
 
 [project.optional-dependencies]
 dynamodb = [
-    "boto3>=1.44.23",
+    "boto3>=1.45.3",
 ]
 firestore = [
     "google-cloud-firestore>=2.34.3",
 ]
 cosmos = [
-    "azure-cosmos>=4.17.1",
+    "azure-cosmos>=4.17.2",
 ]
 all = [
     "portico[dynamodb,firestore,cosmos]",
